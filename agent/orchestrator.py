@@ -187,8 +187,10 @@ def build_errors(result: str) -> tuple[int, str]:
 
 # ---------------------------------------------------------------- the loop
 
-def run(request: str, max_tries: int = MAX_TRIES, log=print) -> dict:
-    """Run stages 1-4 for one request. Returns a result dict (also saved as result.json)."""
+def run(request: str, max_tries: int = MAX_TRIES, log=print, first_code: str | None = None) -> dict:
+    """Run stages 1-4 for one request. Returns a result dict (also saved as result.json).
+    first_code (TEST ONLY): use this code in try 1 instead of asking Gemini,
+    to check that the retry loop sends a failure back to Gemini."""
     started = datetime.datetime.now()
     run_dir = RUNS_DIR / (started.strftime("%Y%m%d-%H%M%S") + "-orch")
     run_dir.mkdir(parents=True)
@@ -215,10 +217,15 @@ def run(request: str, max_tries: int = MAX_TRIES, log=print) -> dict:
             say(f"=== Try {n}/{max_tries} ===")
 
             # 1. generate
-            say("1. Generate (Gemini) ...")
             prompt = build_prompt(machine, current, request, previous, feedback)
-            answer, model, seconds = ask_gemini(prompt, say)
-            code = clean_code(answer)
+            if n == 1 and first_code is not None:
+                say("1. Generate: TEST - using the given --first-code, Gemini not asked")
+                answer, model, seconds = "(test: code given with --first-code)\n```", "test", 0.0
+                code = first_code
+            else:
+                say("1. Generate (Gemini) ...")
+                answer, model, seconds = ask_gemini(prompt, say)
+                code = clean_code(answer)
             explanation = answer.split("```")[-1].strip()
             for name, text in (("prompt.txt", prompt), ("answer.txt", answer), ("PLC_PRG.st", code)):
                 (try_dir / name).write_text(text, encoding="utf-8")
@@ -292,10 +299,16 @@ def run(request: str, max_tries: int = MAX_TRIES, log=print) -> dict:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        sys.exit('Usage: python orchestrator.py "your request"')
+    args = sys.argv[1:]
+    first = None
+    if "--first-code" in args:                  # TEST ONLY, see run()
+        i = args.index("--first-code")
+        first = Path(args[i + 1]).read_text(encoding="utf-8")
+        del args[i:i + 2]
+    if len(args) != 1:
+        sys.exit('Usage: python orchestrator.py "your request" [--first-code FILE]')
     if not os.environ.get("GEMINI_API_KEY"):
         sys.exit("GEMINI_API_KEY is not set.")
-    res = run(sys.argv[1])
+    res = run(args[0], first_code=first)
     print(f"\nResult: {res['status']} - {res['reason']} ({res['seconds']} s)")
     print(f"Saved in: {res['run_dir']}")

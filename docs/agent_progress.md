@@ -37,7 +37,9 @@ python orchestrator.py "make the drilling time 5 seconds"
 
 - Offline: text checks pass for the known-good and the generated code; they catch a changed section 5, a duplicate state number and a `WHILE` loop. The build filter gives no messages for the real 0-error build and passes a real error message through.
 - Full run "make the drilling time 5 seconds": **PASS in try 1, 72 s** (Gemini 11 s, build 17 s, simulation 44 s). Gemini changed only `cDrillTime` to `T#5S`; state 90 lasted 5.10 s; cycle 23.3 s. SIM project and `source_code/src/PLC_PRG.st` unchanged (hash).
-- Not yet tested with a real failure: the feedback to Gemini (try 2 and 3) has only run in the offline checks.
+- **Retry loop test** (test option `--first-code FILE`: try 1 uses the given broken code instead of Gemini; tries 2–3 are normal):
+  - A – compile error (state 90 uses undeclared `tDrillX`): build failed with "Identifier 'tDrillX' not defined" → sent to Gemini → **PASS in try 2** (112 s).
+  - B – simulation error (state 70 waits for `bLB_Mill` instead of `bLB_Drill`): compiled, simulation stuck 10.19 s in state 70 → 900, `iFaultState=70` → sent to Gemini with the state table → Gemini restored `bLB_Drill` → **PASS in try 2** (163 s).
 
 ## Stage 4 – simulation by script
 
