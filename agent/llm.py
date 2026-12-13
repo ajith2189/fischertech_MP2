@@ -29,7 +29,8 @@ def build_request(ai: AISettings, provider: Provider, model: str, system: str, p
         system=system, prompt=prompt, model=model,
         temperature=ai.temperature if provider.supports_temperature else None,
         max_output_tokens=ai.max_output_tokens, timeout_s=ai.timeout_s, retries=ai.retries,
-        options={"claude_effort": ai.claude_effort, "ollama_num_ctx": ai.ollama_num_ctx},
+        options={"claude_effort": ai.claude_effort, "ollama_num_ctx": ai.ollama_num_ctx,
+                 "gemini_thinking": ai.gemini_thinking},
     )
 
 

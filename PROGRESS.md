@@ -85,3 +85,15 @@ Short log per phase. Details: `docs/agent_progress.md` (how to run, test results
 
 **Open**: real deploy and rollback never executed (needs the user at the machine). `create_boot_application()` / `OnlineChangeOption.Never` are from the CODESYS scripting API and are only proven by a real deploy. Pi dry run to be run once.
 - Phase 7 dry run on the real Pi project (2026-12-13): DRYRUN_OK, 0 errors, simulation mode off, project file unchanged.
+
+## Improvements after phase 7 (2026-12-13) ✅
+- Gemini requests are **streamed**: the timeout is the wait for the next piece, not the whole answer (long answers no longer time out). Default timeout 300 s.
+- New setting **Gemini thinking level** (default = model's own).
+- Default model `gemini-3.8-flash`, fallback `gemini-3.5-flash` (3.5 is retired/rerouted and often overloaded).
+- A run stops at once if CODESYS is open (before the AI call, not after it).
+- Approve / reject / confirm-path also on the **History** page, so runs started from the command line can be approved (shared `decision_view.py`).
+- CLAUDE.md updated (goal, files, Gemini facts, status, rule 2 and 4) – left uncommitted for the user.
+
+**Live test "Skip milling" (real Gemini, CODESYS): PASS in try 1** (595 s, Gemini slow: one 300 s timeout, then 174 s). The AI moved 50 → 70, removed states 60 and 65, proposed `EXPECTED_PATH: 20, 30, 35, 40, 50, 70, 90, 95, 96, 97, 100, 110, 20`; risk = structure; build 0 errors; normal piece PASS on the new path; drill-sensor-stuck PASS (900, iFaultState 70); stop-during-milling SKIPPED. Result marked "confirm the path". Note: the AI also removed the unused state 80 – not requested; the "I reviewed" tick is meant for exactly this.
+
+**Next:** user approves/rejects the skip-milling run; first real deploy together with the user at the machine (typed `yes`).

@@ -17,19 +17,21 @@ CONFIG_FILE = Path(__file__).resolve().parent / "config.json"
 
 class AISettings(BaseModel):
     provider: str = "gemini"
-    model: str = Field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"))
+    # gemini-3.5-flash is retired (rerouted) and often overloaded -> 3.8 first, 3.5 as fallback
+    model: str = Field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"))
 
     fallback_enabled: bool = True
     fallback_provider: str = "gemini"
-    fallback_model: str = "gemini-3.8-flash"
+    fallback_model: str = "gemini-3.5-flash"
 
     temperature: float | None = Field(0.2, ge=0.0, le=2.0)   # None = do not send (provider default)
     max_output_tokens: int = Field(32000, ge=0, le=200000)    # 0 = provider default
-    timeout_s: float = Field(180, ge=5, le=1800)
+    timeout_s: float = Field(300, ge=5, le=1800)              # streamed: max wait for the next piece
     retries: int = Field(2, ge=0, le=10)                      # extra attempts on 429/5xx/timeout
     retry_wait_s: float = Field(10, ge=0, le=120)             # first wait; doubles each attempt
     max_tries: int = Field(3, ge=1, le=5)                     # generate-check-build-simulate loops
     claude_effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
+    gemini_thinking: Literal["default", "minimal", "low", "medium", "high", "xhigh"] = "default"
     ollama_num_ctx: int = Field(32768, ge=2048, le=262144)    # Ollama default (~4k) is too small
     extra_instructions: str = Field("", max_length=4000)      # added to the system prompt
     base_urls: dict[str, str] = Field(default_factory=lambda: {"ollama": "http://localhost:11434"})

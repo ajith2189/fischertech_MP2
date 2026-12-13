@@ -174,6 +174,8 @@ Safety violations fail **every** scenario. The expected path is editable (settin
 - Smoke test: all passed (approve/verify/adopt gates, audit chain, reviewer parsing, templates, state/I-O tables, deploy gates with CODESYS faked: "Yes", "YES", "y", "yes ", unapproved and changed code all refused; no CODESYS call before every gate passes; all 7 pages render).
 - **Dry run on the real Pi project**: 0 errors, 0 warnings, simulation mode off, project file unchanged (hash), old PLC_PRG read back = current tested program.
 - Not yet run: real deploy, verify and rollback (need the user at the machine and a typed `yes`).
+- **Live AI test of a sequence change** ("Skip milling"): PASS in try 1. AI proposed the new path (without 60/65), risk structure, build 0 errors, normal piece PASS on the new path, stuck drill sensor PASS, stop-during-milling SKIPPED. The AI also removed the unused state 80 (not requested) – shown for human review.
+- Gemini is now streamed (default model `gemini-3.8-flash`, fallback `gemini-3.5-flash`, timeout 300 s per piece).
 ## Open problems
 
 - Warnings C139 / C351 from the build still exist (not blocking).

@@ -103,6 +103,10 @@ with c2:
     retries = st.number_input("Retries on 429 / 5xx / timeout", 0, 10, ai.retries)
     retry_wait = st.number_input("First retry wait (s, doubles each time)", 0, 120, int(ai.retry_wait_s))
     max_tries = st.number_input("Max tries per request (generate→check→build→simulate)", 1, 5, ai.max_tries)
+    levels = ["default", "minimal", "low", "medium", "high", "xhigh"]
+    gthink = st.selectbox("Gemini thinking level", levels, index=levels.index(ai.gemini_thinking),
+                          help="Only used by Gemini 3+. Lower = faster answers, less reasoning. "
+                               "'default' = the model's own setting.")
     effort = st.selectbox("Claude effort", ["low", "medium", "high", "xhigh", "max"],
                           index=["low", "medium", "high", "xhigh", "max"].index(ai.claude_effort),
                           help="Only used by Claude: how deeply it thinks")
@@ -144,7 +148,7 @@ try:
                         fallback_provider=fb_provider, fallback_model=fb_model,
                         temperature=temperature if send_temp else None, max_output_tokens=max_out,
                         timeout_s=timeout, retries=retries, retry_wait_s=retry_wait, max_tries=max_tries,
-                        claude_effort=effort, ollama_num_ctx=num_ctx, extra_instructions=extra,
+                        claude_effort=effort, gemini_thinking=gthink, ollama_num_ctx=num_ctx, extra_instructions=extra,
                         base_urls={k: v for k, v in base_urls.items() if v},
                         reviewer_enabled=rv_enabled, reviewer_provider=rv_provider,
                         reviewer_model=rv_model or ai.reviewer_model)

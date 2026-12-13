@@ -7,9 +7,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from config import SimulationSettings, load_settings, save_settings
+from config import SimulationSettings, load_settings
 from generate import PLC_FILE
-from approvals import ApprovalError, approve, decision, reject
+from decision_view import show_decision, show_path_confirm, show_review
 from jobs import current_job, start_job
 from sim_view import show_sim_results
 from templates import TEMPLATES, placeholders
@@ -114,17 +114,7 @@ if last_try.get("risk"):
                 unsafe_allow_html=True)
 if last_try.get("path_note"):
     st.info(f"Expected path: {', '.join(map(str, last_try.get('path', [])))} – {last_try['path_note']}")
-if res.get("path_needs_confirm"):
-    saved = settings.simulation.expected_path
-    st.warning("The simulation passed with an expected path **proposed by the AI**. Check that this is what "
-               "one workpiece should really do before you trust the result.\n\n"
-               f"- saved path: `{', '.join(map(str, saved))}`\n- AI path: `{', '.join(map(str, res['path']))}`")
-    if res["path"] == saved:
-        st.success("Confirmed – this is now the saved expected path.")
-    elif st.button("✅ Confirm: save the AI path as the expected path"):
-        save_settings(settings.model_copy(update={"simulation": settings.simulation.model_copy(
-            update={"expected_path": res["path"]})}))
-        st.rerun()
+show_path_confirm(res, settings, "gen")
 for w in last_try.get("warnings", []):
     st.warning(f"Check warning: {w}")
 for w in last_try.get("new_warnings", []):
@@ -149,42 +139,12 @@ if last.exists():
     st.subheader("Code changes")
     st.code(diff or "(no changes)", language="diff")
 
-# ------------------------------------------------------------------ reviewer (advice only)
-if res.get("review"):
-    rv = res["review"]
-    text = f"**Reviewer ({rv.get('model', '')}, advice only): {rv['verdict']}**\n\n" + \
-           "\n".join(f"- {n}" for n in rv["notes"])
-    (st.success if rv["verdict"] == "ok" else st.warning)(text)
+show_review(res)
 
 # ------------------------------------------------------------------ decision (R11: hash gate)
 st.divider()
 st.subheader("Decision")
-dec = decision(res["run_dir"])
-if dec:
-    icon = "✅" if dec["decision"] == "APPROVED" else "⛔"
-    st.markdown(f"{icon} **{dec['decision']}** by {dec['user']} at {dec['time']}"
-                + (f" · sha256 `{dec['sha256'][:16]}…`" if dec.get("sha256") else "")
-                + (f"  \n> {dec['comment']}" if dec.get("comment") else ""))
-elif res["status"] == "PASS":
-    st.caption("Approve = you checked the diff, the simulation and the timing chart, and this exact code "
-               "(identified by its hash) may later be deployed. Any change to the code needs a new run.")
-    structure = res.get("risk") == "structure"
-    reviewed = st.checkbox("I reviewed the changed states and transitions (state structure changed)") \
-        if structure else True
-    comment = st.text_input("Comment (optional for approve, required for reject)")
-    c1, c2 = st.columns(2)
-    try:
-        if c1.button("✅ Approve this program", type="primary"):
-            approve(res, reviewed_structure=reviewed,
-                    path_confirmed=res.get("path") == settings.simulation.expected_path, comment=comment)
-            st.rerun()
-        if c2.button("⛔ Reject"):
-            reject(res, comment)
-            st.rerun()
-    except ApprovalError as e:
-        st.error(str(e))
-else:
-    st.caption("Only a run that passed can be approved.")
+dec = show_decision(res, settings, "gen")
 
 # ------------------------------------------------------------------ follow-up
 if res["status"] == "PASS" and res.get("final_code") and not (dec and dec["decision"] == "REJECTED"):

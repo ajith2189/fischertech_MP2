@@ -10,9 +10,12 @@ import streamlit as st
 
 import audit
 from approvals import decision
+from config import load_settings
+from decision_view import show_decision, show_path_confirm, show_review
 from generate import PLC_FILE, RUNS_DIR
 from sim_view import show_sim_results
 
+settings, _ = load_settings()
 st.title("📜 History & audit")
 tab_runs, tab_audit = st.tabs(["Runs", "Audit log"])
 
@@ -53,13 +56,17 @@ with tab_runs:
         res, run_dir = r["_result"], RUNS_DIR / pick
         st.markdown(f"**{res['status']}** – {res.get('reason', '')} · {res.get('seconds')} s · "
                     f"AI {res.get('ai', {}).get('provider')}/{res.get('ai', {}).get('model')}")
-        dec = decision(run_dir)
-        if dec:
-            st.markdown(f"Decision: **{dec['decision']}** by {dec['user']} at {dec['time']}"
-                        + (f" – {dec['comment']}" if dec.get("comment") else ""))
-        if res.get("review"):
-            st.markdown(f"Reviewer: **{res['review']['verdict']}** – " + "; ".join(res["review"]["notes"]))
+        res = {**res, "run_dir": str(run_dir)}       # the folder may have moved since the run
+        if res.get("final_code"):
+            res["final_code"] = str(run_dir / "PLC_PRG_final.st")
         n = len(res.get("tries", []))
+        for t in res.get("tries", [])[-1:]:
+            if t.get("explanation"):
+                st.markdown("**What the AI says it changed:**\n\n" + t["explanation"])
+        show_path_confirm(res, settings, f"hist_{pick}")
+        show_review(res)
+        st.markdown("**Decision**")
+        show_decision(res, settings, f"hist_{pick}")
         last = run_dir / f"try{n}"
         sim_json = last / "sim_result.json"
         if sim_json.exists():

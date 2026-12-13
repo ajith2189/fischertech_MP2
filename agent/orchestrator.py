@@ -327,6 +327,8 @@ def run(request: str, max_tries: int | None = None, log=print, first_code: str |
         say(f"Follow-up of run {follow_up_of}: starting from its generated program.")
     previous = feedback = None
     try:
+        if codesys_running():           # check now, not after minutes of waiting for the AI
+            raise StopRun("CODESYS is open. Close it (the project would be locked) and run again.")
         for n in range(1, max_tries + 1):
             try_dir = run_dir / f"try{n}"
             try_dir.mkdir()
