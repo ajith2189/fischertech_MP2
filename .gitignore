@@ -20,3 +20,11 @@ agent/runs/
 agent/work/
 *.projectarchive
 agent/codesys_build_log.txt
+
+# API keys and local settings (never commit)
+.env
+*.env
+!.env.example
+agent/config.json
+agent/*.tmp
+.streamlit/secrets.toml

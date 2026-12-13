@@ -1,0 +1,170 @@
+"""
+smoke_test.py - quick checks for everything that does not need CODESYS.
+
+Run (in the agent folder, venv active):
+  python tests/smoke_test.py          # offline, ~10 s
+  python tests/smoke_test.py --live   # + one tiny real request to the configured main model
+Exit code 0 = all passed.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+AGENT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(AGENT))
+os.chdir(AGENT)
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    print(("PASS " if cond else "FAIL ") + name + (f"  ({detail})" if detail and not cond else ""))
+    if not cond:
+        failures.append(name)
+
+
+# ---------------------------------------------------------------- secrets
+import secrets_store as ss  # noqa: E402
+
+with tempfile.TemporaryDirectory() as d:
+    f = Path(d) / ".env"
+    ss.set_secret("TEST_KEY_XYZ", "abcdefghijklmnop1234", f)
+    check("secret saved and read", ss.get_secret("TEST_KEY_XYZ", f) == "abcdefghijklmnop1234")
+    check("secret masked (only last 4)", ss.masked("TEST_KEY_XYZ", f) == "••••••••1234")
+    check("secret source = file", ss.secret_source("TEST_KEY_XYZ", f) == "file")
+    if sys.platform == "win32":
+        acl = subprocess.run(["icacls", str(f)], capture_output=True, text=True).stdout
+        others = [l for l in acl.splitlines()[:-2] if "(" in l and os.environ["USERNAME"] not in l]
+        check("secret file only readable by current user", not others, acl)
+    ss.delete_secret("TEST_KEY_XYZ", f)
+    check("secret deleted", ss.get_secret("TEST_KEY_XYZ", f) is None)
+    try:
+        ss.set_secret("TEST_KEY_XYZ", "a\nb", f)
+        check("multi-line key rejected", False)
+    except ValueError:
+        check("multi-line key rejected", True)
+
+ignored = subprocess.run(["git", "check-ignore", "agent/.env", "agent/config.json"], cwd=AGENT.parent,
+                         capture_output=True, text=True).stdout
+check("agent/.env and config.json are git-ignored", "agent/.env" in ignored and "agent/config.json" in ignored)
+tracked = subprocess.run(["git", "ls-files", "agent/.env"], cwd=AGENT.parent, capture_output=True, text=True).stdout
+check("agent/.env is not tracked", tracked.strip() == "")
+
+# ---------------------------------------------------------------- config
+from pydantic import ValidationError  # noqa: E402
+
+import config  # noqa: E402
+
+with tempfile.TemporaryDirectory() as d:
+    p = Path(d) / "config.json"
+    s, err = config.load_settings(p)
+    check("defaults load without file", err is None and s.ai.max_tries == 3)
+    s.ai.model = "unit-test-model"
+    config.save_settings(s, p)
+    check("settings round-trip", config.load_settings(p)[0].ai.model == "unit-test-model")
+    p.write_text('{"ai": {"temperature": 9}}')
+    s2, err = config.load_settings(p)
+    check("invalid config -> defaults + error", err is not None and s2.ai.temperature == 0.2)
+try:
+    config.AISettings(max_tries=99)
+    check("max_tries 99 rejected", False)
+except ValidationError:
+    check("max_tries 99 rejected", True)
+
+# ---------------------------------------------------------------- providers
+import llm  # noqa: E402
+import providers  # noqa: E402
+from providers import REGISTRY, LLMError, LLMResponse, Provider  # noqa: E402
+
+check("4 providers registered", {"gemini", "claude", "openai", "ollama"} <= set(REGISTRY), str(list(REGISTRY)))
+
+
+class FakeFail(Provider):
+    name, label, key_env = "fake_fail", "Fake fail", None
+    calls = 0
+
+    def complete(self, req):
+        FakeFail.calls += 1
+        raise LLMError("unavailable", self.name, "503 overloaded")
+
+    def list_models(self):
+        return ["m"]
+
+
+class FakeOK(Provider):
+    name, label, key_env = "fake_ok", "Fake ok", None
+
+    def complete(self, req):
+        return LLMResponse(text="ok", provider=self.name, model=req.model, seconds=0.0)
+
+    def list_models(self):
+        return ["m"]
+
+
+providers.register(FakeFail)
+providers.register(FakeOK)
+ai = config.AISettings(provider="fake_fail", model="m", fallback_provider="fake_ok", fallback_model="m2",
+                       retries=2, retry_wait_s=1)
+waits = []
+r = llm.generate(ai, "sys", "prompt", log=lambda *_: None, sleep=waits.append)
+check("retry then fallback", r.provider == "fake_ok" and FakeFail.calls == 3 and len(waits) == 2,
+      f"calls={FakeFail.calls} waits={waits}")
+check("backoff doubles (with jitter)", 0.8 <= waits[0] <= 1.2 and 1.6 <= waits[1] <= 2.4, str(waits))
+try:
+    llm.generate(ai.model_copy(update={"fallback_enabled": False}), "s", "p", log=lambda *_: None,
+                 sleep=lambda *_: None)
+    check("no fallback -> error raised", False)
+except LLMError as e:
+    check("no fallback -> error raised", e.kind == "unavailable")
+del REGISTRY["fake_fail"], REGISTRY["fake_ok"]
+
+ollama = llm.make_provider("ollama", config.AISettings(base_urls={"ollama": "http://127.0.0.1:9"}))
+try:
+    ollama.list_models()
+    check("ollama unreachable -> network error", False)
+except LLMError as e:
+    check("ollama unreachable -> network error", e.kind == "network")
+
+for name in ("claude", "openai"):
+    p = REGISTRY[name](api_key="x")
+    if not p.installed():
+        try:
+            p.complete(providers.LLMRequest(system="s", prompt="p", model="m"))
+            check(f"{name} not installed -> clear error", False)
+        except LLMError as e:
+            check(f"{name} not installed -> clear error", e.kind == "not_installed")
+
+# ---------------------------------------------------------------- orchestrator helpers
+from orchestrator import build_errors, build_prompt, text_checks  # noqa: E402
+
+good = (AGENT.parent / "source_code" / "src" / "PLC_PRG.st").read_text(encoding="utf-8")
+check("text checks pass known-good code", text_checks(good, good) == [])
+check("text checks catch changed section 5",
+      text_checks(good, good.replace("IF bS1Front THEN qS1Fwd  := FALSE; END_IF", "")) != [])
+check("build errors parsed", build_errors("ERRORS=1\nMSG: ------ Build started\nMSG: C0046: x\n"
+                                          "MSG: Compile complete -- 1 errors")[0] == 1)
+check("request is fenced in the prompt", "<<<REQUEST\nhi\nREQUEST>>>" in build_prompt("m", "c", "hi", None, None))
+
+# ---------------------------------------------------------------- GUI pages render
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+for page in ("app.py", "views/generate.py", "views/ai_settings.py"):
+    at = AppTest.from_file(str(AGENT / page), default_timeout=30).run()
+    check(f"{page} renders without exceptions", not at.exception, str(at.exception))
+
+# ---------------------------------------------------------------- live (optional)
+if "--live" in sys.argv:
+    s, _ = config.load_settings()
+    try:   # through the full chain: retries + fallback, like a real run
+        r = llm.generate(s.ai, "You are a connection test.", "Reply with the single word OK.",
+                         log=lambda m: print("    " + m))
+        check("live test via llm.generate (retries + fallback)", bool(r.text.strip()))
+        print(f"     answered by {r.provider}/{r.model} in {r.seconds:.1f} s: {r.text.strip()[:40]!r}")
+    except LLMError as e:
+        check("live test via llm.generate (retries + fallback)", False, f"{e.kind}: {e.message[:200]}")
+
+print(f"\n{'ALL PASSED' if not failures else f'{len(failures)} FAILED: {failures}'}")
+sys.exit(1 if failures else 0)

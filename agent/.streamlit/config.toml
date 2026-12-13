@@ -1,0 +1,8 @@
+# Streamlit has no login. Keep the GUI on this computer only, so nobody on the
+# Wi-Fi can start runs (or, later, deploy to the PLC). See docs/RESEARCH.md.
+[server]
+address = "localhost"
+headless = true
+
+[browser]
+gatherUsageStats = false
