@@ -5,18 +5,24 @@ VAR CONSTANT
     cTimeout   : TIME := T#10S;  // max time for one movement step (then FAULT)
     cMillTime  : TIME := T#3S;   // milling duration
     cDrillTime : TIME := T#3S;   // drilling duration
+	cFeedExtra : TIME := T#500MS;  // extra belt time after the piece has passed the slider 1 barrier
+	cMillExit : TIME := T#2S;  // how long the milling belt runs after milling, to hand the piece on
+	cDrillExit : TIME := T#2S;  // how long the drilling belt runs after drilling, to bring the piece to slider 2
+	cExitRun : TIME := T#1S;  // how long the exit belt runs after the piece reaches the exit barrier
+
 END_VAR
 VAR
     // ---- commands: change them online (double-click value, Ctrl+F7) ----
     bStart  : BOOL;                    // pulse TRUE to start (clears itself)
     bStop   : BOOL;                    // pulse TRUE to stop / acknowledge fault
     bManual : BOOL;                    // TRUE = manual test mode
+    bAuto   : BOOL := TRUE;            // TRUE = machine starts by itself (bStop clears it)
     xMan    : ARRAY[1..10] OF BOOL;    // manual outputs Q1..Q10
 
-    // ---- sequence ----
-    iState, iPrevState, iFaultState : INT;
+    // ---- sequence ----  
+  iState, iPrevState, iFaultState : INT;
     bRun, bWatch : BOOL;
-    tWatch, tMill, tDrill, tPause, tLoad : TON;
+    tWatch, tMill, tDrill, tPause, tLoad, tBoot, tFeed, tMillExit, tDrillExit : TON;
 
     // ---- inputs after polarity correction ----
     bS1Front, bS1Rear, bS2Front, bS2Rear : BOOL;                  // I1..I4 (pressed = TRUE)
@@ -52,8 +58,12 @@ bWatch := (iState <> 0) AND (iState <> 20) AND (iState <> 60)
 tWatch(IN := bRun AND bWatch,                   PT := cTimeout);
 tMill (IN := bRun AND (iState = 60),            PT := cMillTime);
 tDrill(IN := bRun AND (iState = 90),            PT := cDrillTime);
-tPause(IN := bRun AND (iState = 110) AND NOT bLB_Exit, PT := T#1S);
+tPause(IN := bRun AND (iState = 110), PT := cExitRun);
 tLoad (IN := (iState = 20) AND bLB_Load,        PT := T#500MS);
+tBoot (IN := TRUE,                              PT := T#30S);   // start delay: wait for PROFINET after boot
+tFeed (IN := bRun AND (iState = 35) AND NOT bLB_S1, PT := cFeedExtra);
+tMillExit(IN := bRun AND (iState = 65), PT := cMillExit);
+tDrillExit(IN := bRun AND (iState = 95), PT := cDrillExit);
 
 // ---------- 3. ALL OUTPUTS OFF BY DEFAULT ----------
 qS1Back := FALSE;  qS1Fwd := FALSE;  qS2Back := FALSE;  qS2Fwd := FALSE;
@@ -64,6 +74,7 @@ qBeltDrill := FALSE;  qDrill := FALSE;  qBeltExit := FALSE;
 IF bManual THEN
     // manual test mode: outputs follow xMan[1..10]
     iState := 0;
+    bAuto := FALSE;
     qS1Back := xMan[1];   qS1Fwd := xMan[2];
     qS2Back := xMan[3];   qS2Fwd := xMan[4];
     qFeed := xMan[5];     qBeltMill := xMan[6];  qMill := xMan[7];
@@ -72,6 +83,7 @@ IF bManual THEN
 ELSIF bStop THEN
     iState := 0;
     bStop := FALSE;
+    bAuto := FALSE;
 
 ELSIF tWatch.Q THEN
     iFaultState := iState;     // remember where it got stuck
@@ -80,10 +92,11 @@ ELSIF tWatch.Q THEN
 ELSE
     CASE iState OF
 
-    0:  // IDLE
-        IF bStart THEN
-            iState := 10;
+    0:  // IDLE - starts by itself while bAuto is TRUE (after the start delay)
+        IF bStart OR (bAuto AND tBoot.Q) THEN
+            bAuto := TRUE;
             bStart := FALSE;
+            iState := 10;
         END_IF
 
     10: // HOMING - both sliders back to the rear switch
@@ -94,9 +107,13 @@ ELSE
     20: // WAIT for a workpiece in the loading station
         IF tLoad.Q THEN iState := 30; END_IF
 
-    30: // FEED belt until the workpiece reaches slider 1
-        qFeed := TRUE;
-        IF bLB_S1 THEN iState := 40; END_IF
+	30: // FEED belt until the workpiece reaches the slider 1 barrier
+    	qFeed := TRUE;
+    	IF bLB_S1 THEN iState := 35; END_IF
+
+	35: // KEEP FEEDING until the workpiece has fully passed the barrier
+    	qFeed := TRUE;
+    	IF tFeed.Q THEN iState := 40; END_IF
 
     40: // SLIDER 1 forward - pushes the part onto the milling belt
         qS1Fwd := TRUE;
@@ -108,28 +125,45 @@ ELSE
         qBeltMill := NOT bLB_Mill;
         IF bS1Rear AND bLB_Mill THEN iState := 60; END_IF
 
-    60: // MILLING
-        qMill := TRUE;
-        IF tMill.Q THEN iState := 70; END_IF
+60: // MILLING
+    qMill := TRUE;
+    IF tMill.Q THEN iState := 65; END_IF
 
-    70: // SLIDER 2 forward - pushes the part onto the drilling belt
-        qS2Fwd := TRUE;
-        qBeltDrill := TRUE;
-        IF bS2Front THEN iState := 80; END_IF
+65: // MILLING BELT carries the piece on to the drilling belt
+    qBeltMill := TRUE;
+    qBeltDrill := NOT bLB_Drill;
+    IF tMillExit.Q THEN iState := 70; END_IF
+
+70: // DRILLING BELT carries the piece to the drilling barrier (slider 2 is not used)
+    qBeltDrill := NOT bLB_Drill;
+    IF bLB_Drill THEN iState := 90; END_IF
 
     80: // SLIDER 2 back, drilling belt carries part to the drilling position
         qS2Back := NOT bS2Rear;
         qBeltDrill := NOT bLB_Drill;
         IF bS2Rear AND bLB_Drill THEN iState := 90; END_IF
 
-    90: // DRILLING
-        qDrill := TRUE;
-        IF tDrill.Q THEN iState := 100; END_IF
+90: // DRILLING
+    qDrill := TRUE;
+    IF tDrill.Q THEN iState := 95; END_IF
 
-    100: // part moves to the exit belt
-        qBeltDrill := TRUE;
-        qBeltExit := TRUE;
-        IF bLB_Exit THEN iState := 110; END_IF
+95: // DRILLING BELT carries the piece to slider 2
+    qBeltDrill := TRUE;
+    IF tDrillExit.Q THEN iState := 96; END_IF
+
+96: // SLIDER 2 forward - pushes the piece onto the exit belt
+    qS2Fwd := TRUE;
+    qBeltExit := TRUE;
+    IF bS2Front THEN iState := 97; END_IF
+
+97: // SLIDER 2 back, exit belt keeps running
+    qS2Back := NOT bS2Rear;
+    qBeltExit := TRUE;
+    IF bS2Rear THEN iState := 100; END_IF
+
+100: // exit belt carries the piece to the exit barrier
+    qBeltExit := TRUE;
+    IF bLB_Exit THEN iState := 110; END_IF
 
     110: // exit belt runs until the part has left the exit light barrier
         qBeltExit := TRUE;
