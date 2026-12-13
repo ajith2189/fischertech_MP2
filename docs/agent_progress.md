@@ -8,7 +8,36 @@
 | 2. Text checks | in `agent/generate.py` | basic (starts with `PROGRAM PLC_PRG`, sections 5 and 6 unchanged) |
 | 3. Build | `agent/codesys_build.py` (runs inside CODESYS) | done – 0 errors on generated code |
 | 4. Simulate | `agent/codesys_simulate.py` (runs inside CODESYS) | done – full cycle PASS (2026-12-13) |
-| Orchestrator, deploy, verify, GUI | – | open |
+| Orchestrator (stages 1–4, max 3 tries) | `agent/orchestrator.py` | done – PASS in try 1 (2026-12-13) |
+| Deploy, verify, GUI | – | open |
+
+## Orchestrator
+
+`agent/orchestrator.py` runs stages 1–4 for one request, up to 3 tries:
+1. **Generate** – Gemini (`GEMINI_MODEL`, default `gemini-3.5-flash`). Errors 429/500/503/504: wait 15 s, retry once, then fallback `gemini-3.8-flash`.
+2. **Text checks** – starts with `PROGRAM PLC_PRG`, no `END_PROGRAM`, sections 1, 3, 5, 6 unchanged, unique state numbers in `CASE iState`, no `WHILE`/`REPEAT`. (Undeclared variables are found by the compiler.)
+3. **Build** – writes `agent/work/PLC_PRG.st`, runs `codesys_build.py`, filters the known noise (library messages, C139, C351).
+4. **Simulate** – runs `codesys_simulate.py`.
+
+A failure in 2, 3 or 4 is sent back to Gemini in the next try, together with its previous code. It stops at once (status `STOPPED`, no tries used) if CODESYS is already open, a CODESYS script takes longer than 180 s, or a result file is missing.
+
+It never touches the Pi project and never overwrites `source_code/src/PLC_PRG.st`. A passing program is saved only as `runs/<time>-orch/PLC_PRG_final.st`. `run(request)` returns a dict, so the GUI can call it.
+
+Run folder: `agent/runs/<time>-orch/` with `request.txt`, `try1/` … (`prompt.txt`, `answer.txt`, `PLC_PRG.st`, `build_result.txt`, `sim_result.txt`), `result.json`, `log.txt`.
+
+### How to run
+
+```powershell
+cd C:\Users\ajith\UNI\Project_automation\agent
+.\.venv\Scripts\Activate.ps1
+python orchestrator.py "make the drilling time 5 seconds"
+```
+
+### Test results (2026-12-13)
+
+- Offline: text checks pass for the known-good and the generated code; they catch a changed section 5, a duplicate state number and a `WHILE` loop. The build filter gives no messages for the real 0-error build and passes a real error message through.
+- Full run "make the drilling time 5 seconds": **PASS in try 1, 72 s** (Gemini 11 s, build 17 s, simulation 44 s). Gemini changed only `cDrillTime` to `T#5S`; state 90 lasted 5.10 s; cycle 23.3 s. SIM project and `source_code/src/PLC_PRG.st` unchanged (hash).
+- Not yet tested with a real failure: the feedback to Gemini (try 2 and 3) has only run in the offline checks.
 
 ## Stage 4 – simulation by script
 
