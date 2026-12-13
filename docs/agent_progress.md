@@ -9,7 +9,30 @@
 | 3. Build | `agent/codesys_build.py` (runs inside CODESYS) | done – 0 errors on generated code |
 | 4. Simulate | `agent/codesys_simulate.py` (runs inside CODESYS) | done – full cycle PASS (2026-12-13) |
 | Orchestrator (stages 1–4, max 3 tries) | `agent/orchestrator.py` | done – PASS in try 1 (2026-12-13) |
-| Deploy, verify, GUI | – | open |
+| GUI (stages 1–4) | `agent/app.py` (Streamlit) | done – tested end to end (2026-12-13) |
+| 5–6. Deploy to Pi, verify | – | open ("Deploy to Pi" button is shown but disabled) |
+
+## GUI
+
+`agent/app.py`: request box, Run button, live log (refreshes every second), result (PASS / FAIL / STOPPED), table of tries, Gemini's explanation per try, code diff against the current `PLC_PRG`, run folder. "Deploy to Pi" is disabled until stage 5 exists (it will need a typed `yes`).
+
+The agent runs in a background thread, so clicking or reloading the page cannot interrupt a CODESYS run. Only one run at a time (all runs share `agent/work/`).
+
+### How to run
+
+```powershell
+cd C:\Users\ajith\UNI\Project_automation\agent
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt        # once (google-genai, streamlit)
+streamlit run app.py --server.address localhost
+```
+Then open http://localhost:8501 (or http://127.0.0.1:8501). `--server.address localhost` keeps the page on this laptop, not on the Wi-Fi. CODESYS must be closed while a run is going.
+
+### Test results (2026-12-13)
+
+- Start page renders without errors; Run with an empty box shows "Type a request first."
+- End to end with Streamlit's test tool (`streamlit.testing.v1.AppTest`): request "make the milling time 4 seconds" → **PASS in try 1, 89 s**. Diff shows exactly one line: `cMillTime` `T#3S` → `T#4S`. Simulation: state 60 lasted 4.12 s, cycle 22.3 s.
+- Server started on localhost: health check `200 ok`, listening only on 127.0.0.1:8501.
 
 ## Orchestrator
 
