@@ -15,3 +15,5 @@ project info/Claude_Setup-codesys-with-pi_*.md
 # OS and Python leftovers
 __pycache__/
 Thumbs.db
+agent/runs/
+agent/runs/
