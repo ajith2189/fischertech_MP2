@@ -19,3 +19,4 @@ agent/runs/
 agent/runs/
 agent/work/
 *.projectarchive
+agent/codesys_build_log.txt
