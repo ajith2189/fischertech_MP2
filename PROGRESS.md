@@ -39,6 +39,7 @@ Short log per phase. Details: `docs/agent_progress.md` (how to run, test results
 - CODESYS integration (known-good code, no AI): checks passed (warning: state 80 unreachable – known), build 0 errors, **no new warnings** on the real output, simulation PASS 21.2 s.
 
 **Open**
-- Same as phase 1 (packages `anthropic`/`openai` waiting for OK; default Gemini model is rerouted/overloaded).
+- **Decision 2026-12-13: `anthropic` and `openai` are NOT installed (user said no).** The Claude and OpenAI adapters stay in the code but are untested; the AI settings page shows them as "package not installed". Gemini (and Ollama, no package needed) are the usable providers.
+- Default Gemini model is rerouted/overloaded (consider `gemini-3.8-flash`).
 
 **Next:** Phase 3 – per-scan trace in SIM_MACHINE (R9), expected-path editor/proposal, fault scenarios + safety-violation report (R10), timing chart. Needs a change to `SIM_MACHINE` in the SIM project (never the Pi project).
