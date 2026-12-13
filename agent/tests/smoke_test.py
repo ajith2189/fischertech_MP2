@@ -215,7 +215,185 @@ check("chart: output on-intervals", outs == {("Q5 feed belt", 0.7, 3.7), ("Q1 sl
                                              ("Q6 milling belt", 3.7, 5.0)}, str(outs))
 check("chart: builds", charts.timing_chart(trace) is not None and charts.timing_chart([]) is None)
 
-for page in ("app.py", "views/generate.py", "views/simulation.py", "views/ai_settings.py", "views/engineering.py"):
+# ---------------------------------------------------------------- phase 3b: AI-proposed expected path
+from orchestrator import decide_path, parse_path  # noqa: E402
+
+P = config.DEFAULT_PATH
+skip_mill = [20, 30, 35, 40, 50, 70, 90, 95, 96, 97, 100, 110, 20]
+check("path parsed from the answer", parse_path("```st\nx\n```\nchanged.\nEXPECTED_PATH: 20, 30, 40, 20") == [20, 30, 40, 20])
+check("no path line -> None", parse_path("```st\nx\n```\nonly drilling time") is None)
+check("path inside the code block is ignored", parse_path("```st\n// EXPECTED_PATH: 1, 2\n```\nok") is None)
+check("typed path wins", decide_path(P, [20, 30, 20], skip_mill, "structure", good)[1] == "user")
+check("AI path ignored when structure did not change",
+      decide_path(P, None, skip_mill, "logic", good)[:2] == (P, "settings"))
+check("AI path used for a structure change (needs confirm)",
+      decide_path(P, None, skip_mill, "structure", good)[:2] == (skip_mill, "ai"))
+check("AI path with a state that does not exist rejected",
+      decide_path(P, None, [20, 30, 555, 20], "structure", good)[1] == "settings")
+check("AI path with 900 rejected", decide_path(P, None, [20, 900, 20], "structure", good)[1] == "settings")
+check("prompt tells the AI today's path", "20, 30, 35" in build_prompt("m", "c", "r", None, None, P))
+
+# ---------------------------------------------------------------- phase 4: approvals, templates, reviewer
+import tempfile  # noqa: E402
+import audit  # noqa: E402
+audit.AUDIT_FILE = Path(tempfile.mkdtemp()) / "audit.jsonl"      # never the real audit log in tests
+import approvals  # noqa: E402
+import orchestrator  # noqa: E402
+import templates  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    approvals.LOG_FILE = tmp / "approvals.jsonl"
+    (tmp / "PLC_PRG_final.st").write_text(good, encoding="utf-8")
+    res_ok = {"status": "PASS", "final_code": str(tmp / "PLC_PRG_final.st"), "run_dir": str(tmp),
+              "request": "r", "risk": "structure", "path": P}
+
+    def refused(fn, *a, **k):
+        try:
+            fn(*a, **k)
+            return False
+        except approvals.ApprovalError:
+            return True
+
+    check("approve refused for a FAIL run", refused(approvals.approve, {**res_ok, "status": "FAIL"}))
+    check("approve refused: structure change not reviewed", refused(approvals.approve, res_ok))
+    check("approve refused: AI path not confirmed",
+          refused(approvals.approve, {**res_ok, "path_needs_confirm": True}, reviewed_structure=True))
+    check("reject needs a reason", refused(approvals.reject, res_ok, "  "))
+    d = approvals.approve(res_ok, reviewed_structure=True)
+    check("approve stores the code hash", d["sha256"] == approvals.code_hash(good))
+    check("verify accepts the identical code", approvals.verify(tmp, good)["decision"] == "APPROVED")
+    check("verify refuses changed code (hash gate)", refused(approvals.verify, tmp, good + " "))
+    approvals.reject(res_ok, "changed my mind")
+    check("decision log is append-only (2 lines)", len(approvals.LOG_FILE.read_text().splitlines()) == 2)
+    check("verify refuses a rejected run", refused(approvals.verify, tmp, good))
+
+check("template placeholders found", templates.placeholders("Stop after {count} pieces, {count}") == ["count"])
+check("every template has text", all(t for _, t in templates.TEMPLATES))
+
+class _Fake:
+    def __init__(self, text):
+        self.text, self.provider, self.model = text, "fake", "m"
+
+_orig = orchestrator.llm.generate
+try:
+    orchestrator.llm.generate = lambda *a, **k: _Fake('Sure:\n{"verdict": "concern", "notes": ["timer too short"]}')
+    rv = orchestrator.review(config.AISettings(), "r", good, good, {}, lambda *_: None)
+    check("reviewer JSON parsed", rv["verdict"] == "concern" and rv["notes"] == ["timer too short"])
+    orchestrator.llm.generate = lambda *a, **k: _Fake("looks fine to me")
+    check("reviewer non-JSON answer -> unclear",
+          orchestrator.review(config.AISettings(), "r", good, good, {}, lambda *_: None)["verdict"] == "unclear")
+finally:
+    orchestrator.llm.generate = _orig
+
+# ---------------------------------------------------------------- phase 5: code & machine
+import machine_info  # noqa: E402
+
+st_rows = {r["state"]: r for r in machine_info.state_table(good)}
+check("state table: all states", len(st_rows) == 18 and st_rows[60]["what"] == "MILLING", str(list(st_rows)))
+check("state table: transitions and outputs",
+      st_rows[40]["goes to"] == "50" and st_rows[40]["outputs on"] == "qS1Fwd, qBeltMill" and st_rows[900]["goes to"] == "—")
+io = machine_info.io_table(good)
+check("I/O table: 9 inputs + 10 outputs",
+      [r["direction"] for r in io].count("input") == 9 and [r["direction"] for r in io].count("output") == 10)
+with tempfile.TemporaryDirectory() as tmp:
+    tmp = Path(tmp)
+    approvals.LOG_FILE = tmp / "approvals.jsonl"
+    run_d = tmp / "run"; run_d.mkdir()
+    newcode = good.replace("T#3S;   // drilling", "T#4S;   // drilling")
+    (run_d / "PLC_PRG_final.st").write_text(newcode, encoding="utf-8")
+    target = tmp / "PLC_PRG.st"; target.write_text(good, encoding="utf-8")
+    res4 = {"status": "PASS", "final_code": str(run_d / "PLC_PRG_final.st"), "run_dir": str(run_d),
+            "request": "r", "risk": "constants", "path": P}
+    check("adopt refused without approval", refused(approvals.adopt, run_d, target, tmp / "bk"))
+    approvals.approve(res4)
+    (run_d / "PLC_PRG_final.st").write_text(newcode + "// tampered\n", encoding="utf-8")
+    check("adopt refused when the code changed after approval", refused(approvals.adopt, run_d, target, tmp / "bk"))
+    (run_d / "PLC_PRG_final.st").write_text(newcode, encoding="utf-8")
+    bk = approvals.adopt(run_d, target, tmp / "bk")
+    check("adopt writes the approved code and a backup",
+          target.read_text(encoding="utf-8") == newcode and bk.read_text(encoding="utf-8") == good)
+
+# ---------------------------------------------------------------- phase 6: audit log
+with tempfile.TemporaryDirectory() as tmp:
+    af = Path(tmp) / "a.jsonl"
+    for i in range(3):
+        audit.log_event("test", path=af, n=i)
+    check("audit chain intact after 3 events", audit.verify(af)[0], audit.verify(af)[1])
+    lines = af.read_text(encoding="utf-8").splitlines()
+    af.write_text("\n".join([lines[0], lines[1].replace('"n": 1', '"n": 9'), lines[2]]) + "\n", encoding="utf-8")
+    check("audit: edited line detected", not audit.verify(af)[0] and "line 3" in audit.verify(af)[1],
+          audit.verify(af)[1])
+    af.write_text("\n".join([lines[0], lines[2]]) + "\n", encoding="utf-8")
+    check("audit: deleted line detected", not audit.verify(af)[0])
+import secrets_store  # noqa: E402
+_real_env = secrets_store.ENV_FILE
+with tempfile.TemporaryDirectory() as tmp:
+    secrets_store.ENV_FILE = Path(tmp) / ".env"
+    try:
+        secrets_store.set_secret("TEST_API_KEY", "fake-test-value-supersecret-1234", path=secrets_store.ENV_FILE)
+    finally:
+        secrets_store.ENV_FILE = _real_env
+check("audit never contains a key value", "supersecret" not in (audit.AUDIT_FILE.read_text(encoding="utf-8")
+                                                                 if audit.AUDIT_FILE.exists() else ""))
+check("audit has the approval decisions from the tests",
+      any(e["event"] == "decision" for e in audit.read()) and audit.verify()[0])
+
+# ---------------------------------------------------------------- phase 7: deploy gates (CODESYS faked!)
+import deploy  # noqa: E402
+
+calls = []
+_real_run = deploy._run
+deploy._run = lambda job, *a, **k: calls.append(job) or {"status": "OK", "reason": "fake", "verify": "PASS",
+                                                          "text": "fake"}
+_real_dir, _real_plc = deploy.DEPLOYS_DIR, deploy.PLC_FILE
+try:
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        approvals.LOG_FILE = tmp / "approvals.jsonl"
+        deploy.DEPLOYS_DIR = tmp / "deploys"
+        run_d = tmp / "20990101-000000-orch"; run_d.mkdir()
+        newcode = good.replace("T#3S;   // drilling", "T#4S;   // drilling")
+        (run_d / "PLC_PRG_final.st").write_text(newcode, encoding="utf-8")
+        pi = tmp / "Fischertechnik_Pi_Test.project"; pi.write_bytes(b"x")
+        eng_t = config.EngineeringSettings(pi_project=str(pi))
+
+        def blocked(fn, *a, **k):
+            try:
+                fn(*a, **k)
+                return False
+            except deploy.DeployError:
+                return True
+
+        check("deploy refused: not approved", blocked(deploy.deploy, run_d, "yes", eng_t))
+        approvals.approve({"status": "PASS", "final_code": str(run_d / "PLC_PRG_final.st"), "run_dir": str(run_d),
+                           "request": "r", "risk": "constants", "path": P})
+        for word in ("", "Yes", "YES", "y", "yes ", "ok"):
+            check(f"deploy refused without exactly 'yes' (typed {word!r})", blocked(deploy.deploy, run_d, word, eng_t))
+        check("no CODESYS call so far", calls == [])
+        sim_eng = config.EngineeringSettings(pi_project=str(tmp / "Fischertechnik_SIM2.project"))
+        (tmp / "Fischertechnik_SIM2.project").write_bytes(b"x")
+        check("deploy refused: Pi project setting looks like a SIM project", blocked(deploy.deploy, run_d, "yes", sim_eng))
+        (run_d / "PLC_PRG_final.st").write_text(newcode + "// changed\n", encoding="utf-8")
+        check("deploy refused: code changed after approval", blocked(deploy.deploy, run_d, "yes", eng_t))
+        (run_d / "PLC_PRG_final.st").write_text(newcode, encoding="utf-8")
+        check("no CODESYS call before all gates pass", calls == [])
+        r = deploy.dry_run(run_d, eng_t, log=lambda *_: None)
+        check("dry run job has mode dry-run and the approved hash",
+              calls[-1]["mode"] == "dry-run" and calls[-1]["sha256"] == approvals.code_hash(newcode))
+        deploy.deploy(run_d, "yes", eng_t, log=lambda *_: None)
+        check("deploy with 'yes': mode deploy + Pi project backup",
+              calls[-1]["mode"] == "deploy" and any((tmp / "deploys").glob("*-deploy/Fischertechnik_Pi_Test.project")))
+        d = next((tmp / "deploys").glob("*-deploy"))
+        (d / "pi_PLC_PRG_before.st").write_text(good, encoding="utf-8")
+        check("rollback refused without 'yes'", blocked(deploy.rollback, d, "no", eng_t))
+        deploy.rollback(d, "yes", eng_t, log=lambda *_: None)
+        check("rollback with 'yes' sends the old program", calls[-1]["sha256"] == approvals.code_hash(good))
+finally:
+    deploy._run, deploy.DEPLOYS_DIR, deploy.PLC_FILE = _real_run, _real_dir, _real_plc
+
+for page in ("app.py", "views/generate.py", "views/simulation.py", "views/code_machine.py", "views/history.py",
+             "views/deploy.py", "views/ai_settings.py", "views/engineering.py"):
     at = AppTest.from_file(str(AGENT / page), default_timeout=30).run()
     check(f"{page} renders without exceptions", not at.exception, str(at.exception))
 

@@ -29,6 +29,10 @@ class Job:
         try:
             if self.kind == "simulate":
                 self.result = simulate_code(log=self.log.append, **kwargs)
+            elif self.kind in ("dryrun", "deploy", "rollback"):
+                import deploy
+                fn = {"dryrun": deploy.dry_run, "deploy": deploy.deploy, "rollback": deploy.rollback}[self.kind]
+                self.result = fn(log=self.log.append, **kwargs)
             else:
                 self.result = run(self.request, log=self.log.append, **kwargs)
         except Exception as e:  # noqa: BLE001 - shown in the GUI instead of being lost

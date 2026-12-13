@@ -125,6 +125,18 @@ st.caption("Added to the fixed system rules. The locked sections (1, 3, 5, 6) an
            "cannot be changed from here.")
 extra = st.text_area("Extra instructions for the AI", value=ai.extra_instructions, max_chars=4000)
 
+# ------------------------------------------------------------------ reviewer
+st.subheader("6. Reviewer (second opinion, advice only)")
+st.caption("After a PASS, a second model reads the request and the diff and says 'ok' or 'concern'. "
+           "It never blocks a run and never approves anything; a person decides.")
+rv_enabled = st.checkbox("Ask a reviewer model after a PASS", value=ai.reviewer_enabled)
+rv_provider, rv_model = ai.reviewer_provider, ai.reviewer_model
+if rv_enabled:
+    rv_provider = st.selectbox("Reviewer provider", names,
+                               index=names.index(ai.reviewer_provider) if ai.reviewer_provider in names else 0,
+                               format_func=label, key="rv_provider")
+    rv_model = model_picker("rv", rv_provider, ai.reviewer_model if rv_provider == ai.reviewer_provider else "")
+
 # ------------------------------------------------------------------ save / test
 st.divider()
 try:
@@ -133,7 +145,9 @@ try:
                         temperature=temperature if send_temp else None, max_output_tokens=max_out,
                         timeout_s=timeout, retries=retries, retry_wait_s=retry_wait, max_tries=max_tries,
                         claude_effort=effort, ollama_num_ctx=num_ctx, extra_instructions=extra,
-                        base_urls={k: v for k, v in base_urls.items() if v})
+                        base_urls={k: v for k, v in base_urls.items() if v},
+                        reviewer_enabled=rv_enabled, reviewer_provider=rv_provider,
+                        reviewer_model=rv_model or ai.reviewer_model)
     valid = bool(model)
     if not model:
         st.error("Choose or type a model name.")

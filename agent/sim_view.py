@@ -16,7 +16,7 @@ def show_sim_results(data: dict | None, key: str = "sim") -> None:
     rows = []
     for s in data["scenarios"]:
         viol = {k: v for k, v in s.get("violations", {}).items() if v}
-        rows.append({"scenario": s["name"], "type": s["expect"], "result": "✅ PASS" if s["ok"] else "❌ FAIL",
+        rows.append({"scenario": s["name"], "type": s["expect"], "result": "⏭ SKIPPED" if s.get("skipped") else ("✅ PASS" if s["ok"] else "❌ FAIL"),
                      "safety": "✅ none" if not viol else "❌ " + ", ".join(f"{VIOL_TEXT.get(k, k)} ×{v}"
                                                                          for k, v in viol.items()),
                      "seconds": s["seconds"], "reason": s["reason"]})
@@ -24,7 +24,9 @@ def show_sim_results(data: dict | None, key: str = "sim") -> None:
     if any(r["safety"].startswith("❌") for r in rows):
         st.error("SAFETY VIOLATION seen by the fake machine. This program must not go to the real machine.")
 
-    names = [s["name"] for s in data["scenarios"]]
+    names = [s["name"] for s in data["scenarios"] if s.get("trace")]
+    if not names:
+        return
     pick = st.selectbox("Timing chart for scenario", names, key=f"{key}_pick")
     sc = next(s for s in data["scenarios"] if s["name"] == pick)
     chart = timing_chart(sc.get("trace", []), f"{pick} – states and outputs (every PLC scan)")

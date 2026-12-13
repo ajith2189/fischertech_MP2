@@ -33,6 +33,10 @@ class AISettings(BaseModel):
     ollama_num_ctx: int = Field(32768, ge=2048, le=262144)    # Ollama default (~4k) is too small
     extra_instructions: str = Field("", max_length=4000)      # added to the system prompt
     base_urls: dict[str, str] = Field(default_factory=lambda: {"ollama": "http://localhost:11434"})
+    # optional second opinion after a PASS (advice only, never blocks)
+    reviewer_enabled: bool = False
+    reviewer_provider: str = "gemini"
+    reviewer_model: str = "gemini-3.8-flash"
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -142,6 +146,13 @@ def load_settings(path: Path = CONFIG_FILE) -> tuple[Settings, str | None]:
 
 def save_settings(settings: Settings, path: Path = CONFIG_FILE) -> None:
     Settings.model_validate(settings.model_dump())      # validate again before writing
+    before = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     tmp = path.with_suffix(".tmp")
     tmp.write_text(settings.model_dump_json(indent=2), encoding="utf-8")
     os.replace(tmp, path)
+    if path == CONFIG_FILE:                              # audit only the real settings (no secrets in them)
+        import audit
+        after = settings.model_dump()
+        changed = [f"{sec}.{k}" for sec in after for k in after[sec]
+                   if before.get(sec, {}).get(k) != after[sec][k]]
+        audit.log_event("settings_saved", changed=changed[:40])

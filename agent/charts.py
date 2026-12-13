@@ -47,7 +47,7 @@ def output_segments(trace: list) -> list[dict]:
     return rows
 
 
-def timing_chart(trace: list, title: str = "") -> alt.VConcatChart | None:
+def timing_chart(trace: list, title: str = "", width="container") -> alt.VConcatChart | None:
     """States (top) and outputs (bottom) on one shared time axis."""
     states = state_segments(trace)
     if not states:
@@ -61,7 +61,7 @@ def timing_chart(trace: list, title: str = "") -> alt.VConcatChart | None:
                         legend=None),
         tooltip=[alt.Tooltip("label:N", title="state"), alt.Tooltip("start:Q", title="entered at (s)"),
                  alt.Tooltip("seconds:Q", title="lasted (s)")],
-    ).properties(height=max(120, 18 * len(order)), title=title)
+    ).properties(height=max(120, 18 * len(order)), width=width, title=title)
     outs = output_segments(trace)
     names = [n for _, n in OUTPUTS]
     bottom = alt.Chart(alt.Data(values=outs or [{"output": names[0], "start": 0, "end": 0, "seconds": 0}])
@@ -70,6 +70,6 @@ def timing_chart(trace: list, title: str = "") -> alt.VConcatChart | None:
         y=alt.Y("output:N", sort=names, title="output on", scale=alt.Scale(domain=names)),
         tooltip=[alt.Tooltip("output:N"), alt.Tooltip("start:Q", title="on at (s)"),
                  alt.Tooltip("seconds:Q", title="on for (s)")],
-    ).properties(height=18 * len(names))
+    ).properties(height=18 * len(names), width=width)
     return alt.vconcat(top, bottom).resolve_scale(x="shared").configure_axis(
         grid=True, gridOpacity=0.3, domainOpacity=0.4).configure_view(stroke=None)

@@ -156,7 +156,7 @@ def table(entries):
 def evaluate(sc, entries, viol, overflow, first_viol, fault_state, stop_pulsed):
     seq = [s for s, _ in states_of(entries)]
     if sum(viol.values()) > 0:
-        return False, "SAFETY VIOLATION %s (first in state %d)" % (
+        return False, "SAFETY VIOLATION %s (first one caused by a scan in state %d)" % (
             ", ".join("%s x%d" % (k, v) for k, v in sorted(viol.items()) if v), first_viol)
     if overflow:
         return False, "trace overflow (more than 400 changes) - outputs toggling?"
@@ -199,6 +199,13 @@ def evaluate(sc, entries, viol, overflow, first_viol, fault_state, stop_pulsed):
 def run_scenario(sc):
     name = sc.get("name", "?")
     log("--- scenario %s (%s) ---" % (name, sc.get("expect", "cycle")))
+    needed = {"stop": sc.get("stop_at_state"), "fault": sc.get("fault_state")}.get(sc.get("expect", "cycle"))
+    if needed is not None and int(needed) not in PATH:
+        why = "SKIPPED: state %d is not in the expected path (sequence changed)" % int(needed)
+        log("  " + why)
+        details.append({"name": name, "expect": sc.get("expect"), "ok": True, "skipped": True, "reason": why,
+                        "seconds": 0, "violations": {}, "fault_state": 0, "trace": []})
+        return True, why, []
     reset_machine()
     if int(sc.get("stuck_input", 0)):
         write([("SIM_MACHINE.bStuckValue", "TRUE" if sc.get("stuck_value", True) else "FALSE"),
@@ -287,7 +294,9 @@ try:
         results.append((sc.get("name", "?"),) + run_scenario(sc))
     failed = [(n, why) for n, ok, why, rows in results if not ok]
     result = "FAIL" if failed else "PASS"
-    reason = "; ".join("%s: %s" % f for f in failed) if failed else "all %d scenarios passed" % len(results)
+    skipped = len([1 for d in details if d.get("skipped")])
+    reason = "; ".join("%s: %s" % f for f in failed) if failed else "all %d scenarios passed%s" % (
+        len(results) - skipped, " (%d skipped)" % skipped if skipped else "")
     for n, ok, why, rows in results:
         lines.append(u"SCENARIO %s %s %s" % (n, "PASS" if ok else "FAIL", why))
         lines.extend(u"%s" % r for r in rows)

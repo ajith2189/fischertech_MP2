@@ -73,6 +73,9 @@ def set_secret(name: str, value: str, path: Path = ENV_FILE) -> None:
     values = _read(path)
     values[name] = value
     _write(path, values)
+    if path == ENV_FILE:
+        import audit
+        audit.log_event("key_saved", key=name)            # the NAME only, never the value
 
 
 def delete_secret(name: str, path: Path = ENV_FILE) -> None:
@@ -80,6 +83,9 @@ def delete_secret(name: str, path: Path = ENV_FILE) -> None:
     if name in values:
         del values[name]
         _write(path, values)
+        if path == ENV_FILE:
+            import audit
+            audit.log_event("key_removed", key=name)
 
 
 def masked(name: str, path: Path = ENV_FILE) -> str:

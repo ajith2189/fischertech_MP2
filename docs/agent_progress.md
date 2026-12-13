@@ -10,7 +10,7 @@
 | 4. Simulate | `agent/codesys_simulate.py` (runs inside CODESYS) | done – scenarios + per-scan trace + safety watch (phase 3, 2026-12-13) |
 | Orchestrator (stages 1–4, max 3 tries) | `agent/orchestrator.py` | done – PASS in try 1 (2026-12-13) |
 | GUI (stages 1–4) | `agent/app.py` (Streamlit) | done – tested end to end (2026-12-13) |
-| 5–6. Deploy to Pi, verify | – | open ("Deploy to Pi" button is shown but disabled) |
+| 5–6. Deploy to Pi, verify | `agent/deploy.py` + `agent/codesys_deploy.py` | built; dry run on the real Pi project OK; real deploy not yet run (needs the user at the machine) |
 
 ## GUI
 
@@ -140,8 +140,40 @@ Safety violations fail **every** scenario. The expected path is editable (settin
 - Full orchestrator run (known-good code, no AI): PASS, 149 s.
 - Smoke test: all passed (scenario/path validation, chart segments, all 5 pages render).
 
+## Phase 3b – fixes from "things to know" (2026-12-13)
+
+- **Violation names the right state**: `SIM_MACHINE` remembers the state each PLC scan started in (`iStateRan`). Removed-interlock test now says "caused by a scan in state 40" (before: 50).
+- **Expected path proposed by the AI**: the AI is told today's path and, only when it adds/removes/reorders states, writes `EXPECTED_PATH: ...` after its explanation. `orchestrator.decide_path` uses it only if: no path was typed by a person (a typed path always wins), the risk level is `structure`, it starts and ends with 20, has no 900, and every state exists in the code. Otherwise the saved path is used and the reason is logged. A PASS with an AI path is marked "confirm"; the Generate page shows both paths and a **Confirm** button that saves it.
+- **Scenarios that need a removed state are SKIPPED** (e.g. "stop during milling" when milling is removed), not failed.
+- **Timing chart checked on screen** (headless Edge screenshot): readable; made full page width.
+## Phases 4–7 – approve, code & machine, history & audit, deploy (2026-12-13)
+
+**GUI pages** (`streamlit run app.py --server.address localhost`): Generate · Simulation & tests · Code & machine · History & audit · Deploy to Pi · AI settings · Engineering settings.
+
+| Feature | Where | How it is safe |
+|---|---|---|
+| Request templates | Generate | text only |
+| Follow-up on a result | Generate | starts from the generated program; checks and risk still against the current PLC_PRG |
+| Reviewer model (optional) | AI settings → 6 | advice only, never blocks or approves |
+| Approve / reject | Generate | only PASS runs; structure change needs "I reviewed"; AI-proposed path must be confirmed; stores the **sha256** of the exact tested code |
+| State + I/O tables, machine description editor | Code & machine | description is in git |
+| Adopt approved program as current PLC_PRG | Code & machine | hash re-checked, backup in `agent/work/backup/` |
+| History of all runs | History & audit | read only |
+| Audit log | History & audit | `agent/runs/audit.jsonl`, append-only, hash chain (edit/delete detected), never key values |
+| Dry run | Deploy | builds in the Pi project, no login, not saved |
+| Deploy | Deploy | approved + hash match + checks + no SIM_MACHINE + not the SIM project + simulation mode off + **typed `yes`** (cleared after use); Pi project backup; full download; start; boot application; read-only verify |
+| Rollback | Deploy | puts back the PLC_PRG that was on the Pi before a deploy; own typed `yes` |
+
+### Deploy – what happens
+1. `deploy.gates()` – approval and hash, code checks, SIM_MACHINE, project name.
+2. Copy of the Pi project to `agent/runs/deploys/<time>-deploy/`.
+3. `codesys_deploy.py` (inside CODESYS): hash checked again; refuses a project that contains SIM_MACHINE or has simulation mode on; saves the old PLC_PRG (`pi_PLC_PRG_before.st`); replaces, builds (stops on errors); saves the project; `login(OnlineChangeOption.Never)` = full download (program stopped meanwhile); `start()`; `create_boot_application()`; logout (the PLC keeps running).
+4. Verify (stage 6), read-only, up to 120 s: PASS = one workpiece back in 20 without 900; NO_PIECE = no workpiece came (watch by hand); FAIL = 900 or not finished.
+
+### Test results
+- Smoke test: all passed (approve/verify/adopt gates, audit chain, reviewer parsing, templates, state/I-O tables, deploy gates with CODESYS faked: "Yes", "YES", "y", "yes ", unapproved and changed code all refused; no CODESYS call before every gate passes; all 7 pages render).
+- **Dry run on the real Pi project**: 0 errors, 0 warnings, simulation mode off, project file unchanged (hash), old PLC_PRG read back = current tested program.
+- Not yet run: real deploy, verify and rollback (need the user at the machine and a typed `yes`).
 ## Open problems
 
-- The expected path must be changed by hand when a request changes the sequence (idea: the AI proposes the new path, a person confirms it).
-- The violation message names the state **after** the bad scan (e.g. 50 when the fault was the last scan of 40).
 - Warnings C139 / C351 from the build still exist (not blocking).

@@ -67,7 +67,9 @@ VAR
     udiViolBothDir   : UDINT;        // a slider got forward AND backward
     udiViolEndSwitch : UDINT;        // a slider driven further into a pressed end button
     udiViolFaultOut  : UDINT;        // an output was on while PLC_PRG.iState = 900
-    iFirstViolState  : INT := -1;    // PLC_PRG.iState at the first violation
+    iFirstViolState  : INT := -1;    // the state whose PLC scan caused the first violation
+    iStateRan        : INT;          // the state PLC_PRG was in when its last scan started
+    iSeenLast        : INT;          // PLC_PRG.iState seen in the previous task cycle
 END_VAR
 // ===== ... to here =====
 
@@ -102,13 +104,17 @@ qBeltExit  := GVL_IO.byDO16_1.5;
 // ---------- 1b. SAFETY WATCH + TRACE ----------
 // Outputs and iState are from PLC_PRG's previous scan; the slider buttons are
 // still the values PLC_PRG saw in that scan (they are updated below).
+// That scan STARTED in the state seen one task cycle earlier (iSeenLast):
+// a violation belongs to that state, even if the scan then moved on.
+iStateRan := iSeenLast;
+iSeenLast := PLC_PRG.iState;
 IF (qS1Fwd AND qS1Back) OR (qS2Fwd AND qS2Back) THEN
     udiViolBothDir := udiViolBothDir + 1;
-    IF iFirstViolState < 0 THEN iFirstViolState := PLC_PRG.iState; END_IF
+    IF iFirstViolState < 0 THEN iFirstViolState := iStateRan; END_IF
 END_IF
 IF (qS1Fwd AND bS1Front) OR (qS1Back AND bS1Rear) OR (qS2Fwd AND bS2Front) OR (qS2Back AND bS2Rear) THEN
     udiViolEndSwitch := udiViolEndSwitch + 1;
-    IF iFirstViolState < 0 THEN iFirstViolState := PLC_PRG.iState; END_IF
+    IF iFirstViolState < 0 THEN iFirstViolState := iStateRan; END_IF
 END_IF
 wOut := (BYTE_TO_WORD(GVL_IO.byBK_Out) AND 16#000F) OR SHL(BYTE_TO_WORD(GVL_IO.byDO16_1) AND 16#003F, 8);
 IF (PLC_PRG.iState = 900) AND (wOut <> 0) THEN

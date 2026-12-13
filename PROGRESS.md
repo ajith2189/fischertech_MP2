@@ -57,3 +57,31 @@ Short log per phase. Details: `docs/agent_progress.md` (how to run, test results
 **Open**: violation message names the state after the bad scan; expected path for sequence-changing requests is manual. Timing chart not yet looked at in a browser by a person.
 
 **Next:** Phase 4 – Generate-page upgrade: request templates, follow-up chat on a result, approve/reject with code-hash gate (R11), optional reviewer model.
+
+## Phase 3b – fixes from "things to know" (2026-12-13) ✅
+- Safety violation now names the state whose scan caused it (`iStateRan` in SIM_MACHINE): removed-interlock test says state 40 (was 50).
+- AI proposes `EXPECTED_PATH:` when it changes the sequence; used only if no typed path, risk = structure, valid, and all states exist; PASS is marked "confirm"; Confirm button on the Generate page.
+- Scenarios that need a removed state are SKIPPED, not failed.
+- Timing chart looked at (headless Edge screenshot); made full width.
+
+## Phase 4 – Generate page upgrade (2026-12-13) ✅
+- Request templates with fill-in fields (`templates.py`).
+- Follow-up ("refine this result"): starts from the generated program; checks/risk still against the current PLC_PRG.
+- Approve / reject (`approvals.py`, R11): only PASS runs; structure changes need "I reviewed"; AI path must be confirmed; stores the sha256 of the exact tested code; `verify()` refuses any other code.
+- Optional reviewer model (AI settings → 6): verdict ok/concern + notes, advice only.
+
+## Phase 5 – Code & machine page (2026-12-13) ✅
+- State table (what, goes to, outputs on) and I/O table from PLC_PRG; code view; machine description editor with diff preview.
+- "Adopt approved program" as the new current `PLC_PRG.st` (hash re-checked, backup first).
+
+## Phase 6 – History & audit (2026-12-13) ✅
+- `audit.py`: append-only `runs/audit.jsonl` with a hash chain (edit/delete detected). Events: run start/end, tests, decisions, adopt, settings saved (changed field names), key saved/removed (name only), dry run, deploy, rollback.
+- History page: all runs (filter, search), run details (sim chart, diff, log), audit log with chain check and CSV export.
+
+## Phase 7 – Deploy to Pi (2026-12-13) ✅ built, ⚠ never run against the Pi
+- `deploy.py` + `codesys_deploy.py`: gates (approved + hash, checks, no SIM_MACHINE in code or project, not the SIM project, simulation mode off), Pi project backup + old PLC_PRG saved, full download, start, boot application, read-only verify of one workpiece (PASS / NO_PIECE / FAIL), rollback.
+- Deploy page: dry run (build in the Pi project, no login, not saved), deploy and rollback each need exactly `yes` typed, cleared after use.
+- Tests: smoke test with CODESYS faked – wrong words ("Yes", "y", "yes ", …), unapproved and changed code are refused, no CODESYS call before all gates pass.
+
+**Open**: real deploy and rollback never executed (needs the user at the machine). `create_boot_application()` / `OnlineChangeOption.Never` are from the CODESYS scripting API and are only proven by a real deploy. Pi dry run to be run once.
+- Phase 7 dry run on the real Pi project (2026-12-13): DRYRUN_OK, 0 errors, simulation mode off, project file unchanged.
