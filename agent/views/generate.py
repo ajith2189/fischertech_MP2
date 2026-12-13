@@ -1,14 +1,16 @@
 """Generate page: request -> generate, check, build, simulate (SIM project only)."""
 
 import difflib
+import json
 import time
 from pathlib import Path
 
 import streamlit as st
 
-from config import load_settings
+from config import SimulationSettings, load_settings
 from generate import PLC_FILE
 from jobs import current_job, start_job
+from sim_view import show_sim_results
 
 settings, cfg_error = load_settings()
 ai = settings.ai
@@ -25,16 +27,33 @@ st.markdown(f"AI: **{ai.provider} / {ai.model}**{fallback} · max {ai.max_tries}
 
 request = st.text_area("What should the machine do differently?",
                        placeholder="e.g. make the drilling time 5 seconds", disabled=busy)
+enabled = [s.name for s in settings.simulation.scenarios if s.enabled]
+with st.expander(f"Expected state path and tests for this run ({len(enabled)} scenarios: {', '.join(enabled)})"):
+    path_text = st.text_input("Expected state path (only for this run)",
+                              ", ".join(map(str, settings.simulation.expected_path)), disabled=busy,
+                              help="Change it if your request adds or removes a state. "
+                                   "Scenarios are set on the Simulation & tests page.")
 if st.button("Run", type="primary", disabled=busy):
-    if not request.strip():
+    try:
+        path = [int(x) for x in path_text.replace(";", ",").split(",") if x.strip()]
+        SimulationSettings(**{**settings.simulation.model_dump(), "expected_path": path})   # validates
+    except ValueError as e:      # also pydantic's ValidationError
+        path = None
+        st.error(f"Expected path is not valid: {e}")
+    if path is None:
+        pass
+    elif not request.strip():
         st.warning("Type a request first.")
-    elif not start_job(request.strip(), ai=ai, eng=settings.engineering):
-        st.warning("A run is already going.")
+    elif not start_job(request.strip(), ai=ai, eng=settings.engineering, simcfg=settings.simulation, path=path):
+        st.warning("A job is already running.")
     else:
         st.rerun()
 
-if job is None:
-    st.info("Type a request and press Run. One run takes about 1.5–3 minutes per try. CODESYS must be closed.")
+if job is None or job.kind != "run":
+    if busy:
+        st.info("The Simulation & tests page is running a job; wait until it is finished.")
+    else:
+        st.info("Type a request and press Run. One run takes about 2–4 minutes per try. CODESYS must be closed.")
     st.stop()
 
 # ------------------------------------------------------------------ live log
@@ -86,6 +105,11 @@ for t in res["tries"]:
     if t.get("explanation"):
         with st.expander(f"Try {t['try']}: what the AI says it changed"):
             st.markdown(t["explanation"])
+
+sim_json = Path(res["run_dir"]) / f"try{len(res['tries'])}" / "sim_result.json"
+if sim_json.exists():
+    st.subheader(f"Simulation of try {len(res['tries'])}")
+    show_sim_results(json.loads(sim_json.read_text(encoding="utf-8")), key="gen")
 
 last = Path(res["run_dir"]) / f"try{len(res['tries'])}" / "PLC_PRG.st"
 if last.exists():

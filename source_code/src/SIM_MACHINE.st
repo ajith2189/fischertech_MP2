@@ -21,6 +21,7 @@ VAR CONSTANT
     cDrillOut   : TIME := T#1500MS;  // drilling belt: drilling barrier -> slider 2
     cToExit     : TIME := T#1500MS;  // exit belt: slider 2 -> exit barrier
     cLeaveExit  : TIME := T#500MS;   // exit belt: piece leaves the exit barrier (keep < cExitRun)
+    cTraceMax   : INT := 399;        // last index of the trace arrays
 END_VAR
 VAR
     // ---- commands: change them online with Ctrl+F7 ----
@@ -46,11 +47,47 @@ VAR
     // ---- motor outputs read from GVL_IO (written by PLC_PRG) ----
     qS1Fwd, qS1Back, qS2Fwd, qS2Back : BOOL;
     qFeed, qBeltMill, qBeltDrill, qBeltExit : BOOL;
+
+    // ---- test control (written by agent\codesys_simulate.py) ----
+    bReset      : BOOL;              // pulse TRUE = remove the piece, clear trace and violation counters
+    iStuckInput : INT;               // 0 = none, 1..9 = input I1..I9 stuck at bStuckValue
+    bStuckValue : BOOL;              // raw value of the stuck input (light barrier: TRUE = beam free)
+
+    // ---- per-scan trace of PLC_PRG: one entry whenever iState or an output changes ----
+    aTrState    : ARRAY[0..cTraceMax] OF INT;
+    aTrMs       : ARRAY[0..cTraceMax] OF UDINT;   // time in ms
+    aTrOut      : ARRAY[0..cTraceMax] OF WORD;    // bits 0-3: Q1-Q4, bits 8-13: Q5-Q10
+    iTrCount    : INT;
+    bTrOverflow : BOOL;
+    iLastState  : INT := -1;
+    wOut, wLastOut : WORD;
+    udiNow      : UDINT;
+
+    // ---- safety violations seen by the fake machine (must stay 0) ----
+    udiViolBothDir   : UDINT;        // a slider got forward AND backward
+    udiViolEndSwitch : UDINT;        // a slider driven further into a pressed end button
+    udiViolFaultOut  : UDINT;        // an output was on while PLC_PRG.iState = 900
+    iFirstViolState  : INT := -1;    // PLC_PRG.iState at the first violation
 END_VAR
 // ===== ... to here =====
 
 
 // ===== BOTTOM PANE (code): copy from here to the end =====
+
+// ---------- 0. TEST CONTROL ----------
+IF bReset THEN
+    bReset := FALSE;
+    iPos := 0;
+    iPrevPos := 0;
+    iStuckInput := 0;
+    iTrCount := 0;
+    bTrOverflow := FALSE;
+    iLastState := -1;
+    udiViolBothDir := 0;
+    udiViolEndSwitch := 0;
+    udiViolFaultOut := 0;
+    iFirstViolState := -1;
+END_IF
 
 // ---------- 1. READ THE MOTOR OUTPUTS ----------
 qS1Fwd     := GVL_IO.byBK_Out.0;
@@ -61,6 +98,37 @@ qFeed      := GVL_IO.byDO16_1.0;
 qBeltMill  := GVL_IO.byDO16_1.1;
 qBeltDrill := GVL_IO.byDO16_1.3;
 qBeltExit  := GVL_IO.byDO16_1.5;
+
+// ---------- 1b. SAFETY WATCH + TRACE ----------
+// Outputs and iState are from PLC_PRG's previous scan; the slider buttons are
+// still the values PLC_PRG saw in that scan (they are updated below).
+IF (qS1Fwd AND qS1Back) OR (qS2Fwd AND qS2Back) THEN
+    udiViolBothDir := udiViolBothDir + 1;
+    IF iFirstViolState < 0 THEN iFirstViolState := PLC_PRG.iState; END_IF
+END_IF
+IF (qS1Fwd AND bS1Front) OR (qS1Back AND bS1Rear) OR (qS2Fwd AND bS2Front) OR (qS2Back AND bS2Rear) THEN
+    udiViolEndSwitch := udiViolEndSwitch + 1;
+    IF iFirstViolState < 0 THEN iFirstViolState := PLC_PRG.iState; END_IF
+END_IF
+wOut := (BYTE_TO_WORD(GVL_IO.byBK_Out) AND 16#000F) OR SHL(BYTE_TO_WORD(GVL_IO.byDO16_1) AND 16#003F, 8);
+IF (PLC_PRG.iState = 900) AND (wOut <> 0) THEN
+    udiViolFaultOut := udiViolFaultOut + 1;
+    IF iFirstViolState < 0 THEN iFirstViolState := 900; END_IF
+END_IF
+
+udiNow := TIME_TO_UDINT(TIME());
+IF (PLC_PRG.iState <> iLastState) OR (wOut <> wLastOut) THEN
+    IF iTrCount <= cTraceMax THEN
+        aTrState[iTrCount] := PLC_PRG.iState;
+        aTrMs[iTrCount] := udiNow;
+        aTrOut[iTrCount] := wOut;
+        iTrCount := iTrCount + 1;
+    ELSE
+        bTrOverflow := TRUE;
+    END_IF
+    iLastState := PLC_PRG.iState;
+    wLastOut := wOut;
+END_IF
 
 // ---------- 2. FAKE SLIDERS ----------
 // moving away from an end releases that button at once;
@@ -131,3 +199,16 @@ GVL_IO.byBK_In.5  := NOT (iPos = 5);    // milling barrier
 GVL_IO.byBK_In.6  := NOT (iPos = 1);    // loading barrier
 GVL_IO.byBK_In.7  := NOT (iPos = 7);    // drilling barrier
 GVL_IO.byDI16_1.0 := NOT (iPos = 10);   // exit barrier
+
+// ---------- 6. FAULT INJECTION: one input stuck ----------
+CASE iStuckInput OF
+    1: GVL_IO.byBK_In.0 := bStuckValue;
+    2: GVL_IO.byBK_In.1 := bStuckValue;
+    3: GVL_IO.byBK_In.2 := bStuckValue;
+    4: GVL_IO.byBK_In.3 := bStuckValue;
+    5: GVL_IO.byBK_In.4 := bStuckValue;
+    6: GVL_IO.byBK_In.5 := bStuckValue;
+    7: GVL_IO.byBK_In.6 := bStuckValue;
+    8: GVL_IO.byBK_In.7 := bStuckValue;
+    9: GVL_IO.byDI16_1.0 := bStuckValue;
+END_CASE

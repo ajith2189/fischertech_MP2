@@ -72,9 +72,62 @@ class EngineeringSettings(BaseModel):
         return self
 
 
+DEFAULT_PATH = [20, 30, 35, 40, 50, 60, 65, 70, 90, 95, 96, 97, 100, 110, 20]
+
+
+class Scenario(BaseModel):
+    """One simulation test. expect: 'cycle' = the expected path for every piece, no 900;
+    'stop' = bStop pulsed when stop_at_state is reached -> state 0, outputs off, no restart;
+    'fault' = a stuck input must end in 900 with iFaultState = fault_state."""
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_\-]+$")
+    enabled: bool = True
+    expect: Literal["cycle", "stop", "fault"] = "cycle"
+    pieces: int = Field(1, ge=1, le=5)
+    stop_at_state: int | None = None
+    stuck_input: int = Field(0, ge=0, le=9)          # 0 none, 1..9 = I1..I9
+    stuck_value: bool = True                          # raw value (light barrier TRUE = beam free)
+    fault_state: int | None = None
+    timeout_s: int = Field(60, ge=5, le=600)
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        if self.expect == "stop" and self.stop_at_state is None:
+            raise ValueError(f"{self.name}: 'stop' needs stop_at_state")
+        if self.expect == "fault" and (self.stuck_input == 0 or self.fault_state is None):
+            raise ValueError(f"{self.name}: 'fault' needs stuck_input and fault_state")
+        return self
+
+
+DEFAULT_SCENARIOS = [
+    Scenario(name="normal_1_piece"),
+    Scenario(name="two_pieces", pieces=2, timeout_s=120, enabled=False),
+    Scenario(name="stop_during_milling", expect="stop", stop_at_state=60, timeout_s=40),
+    Scenario(name="drill_sensor_stuck", expect="fault", stuck_input=8, stuck_value=True, fault_state=70,
+             timeout_s=60),
+]
+
+
+class SimulationSettings(BaseModel):
+    expected_path: list[int] = Field(default_factory=lambda: list(DEFAULT_PATH), min_length=2)
+    scenarios: list[Scenario] = Field(default_factory=lambda: [s.model_copy() for s in DEFAULT_SCENARIOS])
+    codesys_timeout_s: int = Field(600, ge=60, le=3600)   # the whole simulation script
+
+    @model_validator(mode="after")
+    def _path(self):
+        if self.expected_path[0] != 20 or self.expected_path[-1] != 20:
+            raise ValueError("the expected path must start and end with 20 (waiting for a piece)")
+        if 900 in self.expected_path:
+            raise ValueError("900 (FAULT) cannot be part of the expected path")
+        names = [s.name for s in self.scenarios]
+        if len(names) != len(set(names)):
+            raise ValueError("scenario names must be unique")
+        return self
+
+
 class Settings(BaseModel):
     ai: AISettings = Field(default_factory=AISettings)
     engineering: EngineeringSettings = Field(default_factory=EngineeringSettings)
+    simulation: SimulationSettings = Field(default_factory=SimulationSettings)
 
 
 def load_settings(path: Path = CONFIG_FILE) -> tuple[Settings, str | None]:

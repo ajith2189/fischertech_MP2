@@ -7,7 +7,7 @@
 | 1. Generate | `agent/generate.py` | done – "make the drilling time 5 seconds" changed exactly one line |
 | 2. Text checks | in `agent/generate.py` | basic (starts with `PROGRAM PLC_PRG`, sections 5 and 6 unchanged) |
 | 3. Build | `agent/codesys_build.py` (runs inside CODESYS) | done – 0 errors on generated code |
-| 4. Simulate | `agent/codesys_simulate.py` (runs inside CODESYS) | done – full cycle PASS (2026-12-13) |
+| 4. Simulate | `agent/codesys_simulate.py` (runs inside CODESYS) | done – scenarios + per-scan trace + safety watch (phase 3, 2026-12-13) |
 | Orchestrator (stages 1–4, max 3 tries) | `agent/orchestrator.py` | done – PASS in try 1 (2026-12-13) |
 | GUI (stages 1–4) | `agent/app.py` (Streamlit) | done – tested end to end (2026-12-13) |
 | 5–6. Deploy to Pi, verify | – | open ("Deploy to Pi" button is shown but disabled) |
@@ -112,8 +112,36 @@ Get-Content C:\Users\ajith\UNI\Project_automation\agent\work\sim_result.txt
 
 One run (start, build, login, cycle, logout) takes about 1–1.5 minutes.
 
+## Phase 3 – scenarios, per-scan trace, safety watch, timing chart (2026-12-13)
+
+**SIM_MACHINE (SIM project only)** now also
+- records `PLC_PRG.iState` and all 10 outputs **on every PLC scan** where something changes (400 entries, time in ms) – nothing can be missed any more;
+- counts **safety violations**: slider forward + backward together, slider driven into a pressed end button, any output on in state 900;
+- has test controls: `bReset` (remove piece, clear trace and counters), `iStuckInput`/`bStuckValue` (freeze one input I1–I9 = fault injection).
+
+`agent/codesys_update_sim.py` puts `source_code/src/SIM_MACHINE.st` into the SIM project, builds and saves **only with 0 errors** (refuses a *Pi_Test* project). A backup of the SIM project is made first (`agent/work/backup/`).
+
+**Scenarios** (Simulation & tests page, saved in `agent/config.json`), all run in one CODESYS session:
+
+| Scenario | What must happen |
+|---|---|
+| `normal_1_piece` (cycle) | expected path, never 900 |
+| `two_pieces` (cycle, off by default) | the path twice in a row |
+| `stop_during_milling` (stop) | `bStop` in state 60 → state 0, all outputs off, no restart for 3 s |
+| `drill_sensor_stuck` (fault) | I8 stuck at "beam free" → 900 with `iFaultState = 70` |
+
+Safety violations fail **every** scenario. The expected path is editable (settings, or per run on the Generate page). Results: `work/sim_result.txt` (text, also sent to the AI on failure) and `work/sim_result.json` (trace, for the timing chart). GUI: timing chart (states and outputs over time, hover for times), scenario table, safety column, red alert on a violation.
+
+### Test results
+- SIM_MACHINE update: build 0 errors, project saved, backup made.
+- Known-good program, 3 default scenarios: **all PASS** (126 s). Normal cycle 21.36 s; stop: 60 → 0 in 0.02 s, outputs off; stuck I8: state 70 for 10.01 s → 900, `iFaultState=70`. SIM project file unchanged.
+- `two_pieces`: PASS, two full cycles.
+- **Safety watch catches a real bug**: the interlock line `IF bS1Front THEN qS1Fwd := FALSE` removed → FAIL "SAFETY VIOLATION into_end_switch x1" (one 4 ms scan – polling every 50 ms could not see this).
+- Full orchestrator run (known-good code, no AI): PASS, 149 s.
+- Smoke test: all passed (scenario/path validation, chart segments, all 5 pages render).
+
 ## Open problems
 
-- The expected state path is a constant in `codesys_simulate.py`. If a request changes the sequence (e.g. skip milling), the orchestrator must pass a different expected path.
-- iState is polled from outside (every 50 ms). States shorter than that could be missed (reported as a warning). If needed, `SIM_MACHINE` could record every state change itself.
+- The expected path must be changed by hand when a request changes the sequence (idea: the AI proposes the new path, a person confirms it).
+- The violation message names the state **after** the bad scan (e.g. 50 when the fault was the last scan of 40).
 - Warnings C139 / C351 from the build still exist (not blocking).

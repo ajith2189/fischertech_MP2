@@ -32,7 +32,7 @@ from pathlib import Path
 
 import checks
 import llm
-from config import DEFAULT_KNOWN_WARNINGS, AISettings, EngineeringSettings, load_settings
+from config import DEFAULT_KNOWN_WARNINGS, AISettings, EngineeringSettings, SimulationSettings, load_settings
 from generate import MACHINE_FILE, PLC_FILE, RUNS_DIR, SYSTEM_RULES, clean_code
 from providers import LLMError
 
@@ -43,6 +43,7 @@ BUILD_SCRIPT = AGENT_DIR / "codesys_build.py"
 BUILD_RESULT = WORK_DIR / "build_result.txt"
 SIM_SCRIPT = AGENT_DIR / "codesys_simulate.py"
 SIM_RESULT = WORK_DIR / "sim_result.txt"
+SIM_JSON = WORK_DIR / "sim_result.json"
 
 JOB_FILE = WORK_DIR / "job.json"   # tells the CODESYS scripts which SIM project to use
 
@@ -116,25 +117,29 @@ def codesys_running() -> bool:
     return "CODESYS.exe" in out
 
 
-def run_codesys(script: Path, result_file: Path, log, eng: EngineeringSettings | None = None) -> str:
-    """Run one CODESYS script (no UI) and return its result file's text."""
+def run_codesys(script: Path, result_file: Path, log, eng: EngineeringSettings | None = None,
+                job: dict | None = None, timeout_s: int | None = None) -> str:
+    """Run one CODESYS script (no UI) and return its result file's text.
+    job: extra data for the script (scenarios, expected path) written to work/job.json."""
     eng = eng or EngineeringSettings()
+    timeout_s = timeout_s or eng.codesys_timeout_s
     if codesys_running():
         raise StopRun("CODESYS is open. Close it (the project would be locked) and run again.")
     if not Path(eng.codesys_exe).exists():
         raise StopRun(f"CODESYS not found at {eng.codesys_exe} (Engineering settings).")
     if not Path(eng.sim_project).exists():
         raise StopRun(f"SIM project not found: {eng.sim_project} (Engineering settings).")
-    JOB_FILE.write_text(json.dumps({"sim_project": eng.sim_project}), encoding="utf-8")
-    if result_file.exists():
-        result_file.unlink()            # never read an old result by mistake
+    JOB_FILE.write_text(json.dumps({"sim_project": eng.sim_project, **(job or {})}), encoding="utf-8")
+    for old in (result_file, SIM_JSON):
+        if old.exists():
+            old.unlink()                # never read an old result by mistake
     # one string, exactly like the PowerShell command in CLAUDE.md
     cmd = f'"{eng.codesys_exe}" --profile="{eng.codesys_profile}" --noUI --runscript="{script}"'
     started = time.time()
     try:
-        subprocess.run(cmd, timeout=eng.codesys_timeout_s)
+        subprocess.run(cmd, timeout=timeout_s)
     except subprocess.TimeoutExpired:
-        raise StopRun(f"CODESYS did not finish {script.name} within {eng.codesys_timeout_s} s and was stopped.")
+        raise StopRun(f"CODESYS did not finish {script.name} within {timeout_s} s and was stopped.")
     log(f"  {script.name} finished in {time.time() - started:.0f} s")
     if not result_file.exists():
         raise StopRun(f"{script.name} wrote no result file ({result_file}).")
@@ -159,20 +164,53 @@ def build_errors(result: str, known: list[str] | None = None) -> tuple[int, str]
     return errors_n, "\n".join(msgs)
 
 
+def simulate(simcfg: SimulationSettings, eng: EngineeringSettings, log, path: list[int] | None = None) -> dict:
+    """Run the enabled scenarios on work/PLC_PRG.st (the script builds it first).
+    Returns {'pass', 'reason', 'report' (per scenario + state table), 'text', 'json'}."""
+    path = path or simcfg.expected_path
+    scenarios = [s.model_dump() for s in simcfg.scenarios if s.enabled]
+    if not scenarios:
+        raise StopRun("No simulation scenario is enabled (Simulation & tests page).")
+    text = run_codesys(SIM_SCRIPT, SIM_RESULT, log, eng,
+                       job={"expected_path": path, "scenarios": scenarios}, timeout_s=simcfg.codesys_timeout_s)
+    data = json.loads(SIM_JSON.read_text(encoding="utf-8")) if SIM_JSON.exists() else None
+    reason = re.search(r"^REASON=(.*)$", text, re.M)
+    report = "\n".join(l for l in text.splitlines() if l.startswith("SCENARIO") or re.match(r"\s+\d+:", l))
+    return {"pass": text.startswith("SIM=PASS"), "reason": reason.group(1) if reason else "",
+            "report": report, "text": text, "json": data}
+
+
+def simulate_code(code: str, log=print, eng: EngineeringSettings | None = None,
+                  simcfg: SimulationSettings | None = None, path: list[int] | None = None) -> dict:
+    """Simulation & tests page: run the scenarios on given code, without the AI."""
+    settings, _ = load_settings()
+    eng, simcfg = eng or settings.engineering, simcfg or settings.simulation
+    WORK_DIR.mkdir(exist_ok=True)
+    WORK_CODE.write_text(code, encoding="utf-8")
+    try:
+        return simulate(simcfg, eng, log, path)
+    except StopRun as e:
+        return {"pass": False, "reason": f"STOPPED: {e}", "report": "", "text": "", "json": None}
+
+
 # ---------------------------------------------------------------- the loop
 
 def run(request: str, max_tries: int | None = None, log=print, first_code: str | None = None,
-        ai: AISettings | None = None, eng: EngineeringSettings | None = None) -> dict:
+        ai: AISettings | None = None, eng: EngineeringSettings | None = None,
+        simcfg: SimulationSettings | None = None, path: list[int] | None = None) -> dict:
     """Run stages 1-4 for one request. Returns a result dict (also saved as result.json).
-    ai / eng: settings (default: agent/config.json). max_tries: default from the AI settings.
+    ai / eng / simcfg: settings (default: agent/config.json). max_tries: default from the AI settings.
+    path: expected state path for this request (default: simulation settings).
     first_code (TEST ONLY): use this code in try 1 instead of asking the AI,
     to check that the retry loop sends a failure back to the AI."""
-    if ai is None or eng is None:
+    if ai is None or eng is None or simcfg is None:
         settings, error = load_settings()
         if error:
             log(f"WARNING: {error}")
         ai = ai or settings.ai
         eng = eng or settings.engineering
+        simcfg = simcfg or settings.simulation
+    path = path or simcfg.expected_path
     max_tries = max_tries or ai.max_tries
     started = datetime.datetime.now()
     run_dir = RUNS_DIR / (started.strftime("%Y%m%d-%H%M%S") + "-orch")
@@ -262,20 +300,23 @@ def run(request: str, max_tries: int | None = None, log=print, first_code: str |
             say("  Build: 0 errors.")
 
             # 4. simulate
-            say("4. Simulate (CODESYS simulation, one fake piece) ...")
-            sim = run_codesys(SIM_SCRIPT, SIM_RESULT, say, eng)
-            (try_dir / "sim_result.txt").write_text(sim, encoding="utf-8")
-            sim_pass = sim.startswith("SIM=PASS")
-            reason = re.search(r"^REASON=(.*)$", sim, re.M)
-            info["sim"] = "PASS" if sim_pass else "FAIL"
-            info["sim_reason"] = reason.group(1) if reason else ""
-            table = "\n".join(l for l in sim.splitlines() if re.match(r"\s+\d+:", l) or "WARNING" in l or "Cycle" in l)
-            say(f"  Simulation {info['sim']}: {info['sim_reason']}\n{table}")
-            if not sim_pass:
-                feedback = (f"The program compiled, but the simulation of one workpiece FAILED.\n"
-                            f"Reason: {info['sim_reason']}\n"
-                            f"Expected states: 20, 30, 35, 40, 50, 60, 65, 70, 90, 95, 96, 97, 100, 110, back to 20, never 900.\n"
-                            f"States seen (state: entered at, lasted):\n{table}")
+            enabled = [s for s in simcfg.scenarios if s.enabled]
+            say(f"4. Simulate (CODESYS simulation, scenarios: {', '.join(s.name for s in enabled)}) ...")
+            sim_res = simulate(simcfg, eng, say, path)
+            (try_dir / "sim_result.txt").write_text(sim_res["text"], encoding="utf-8")
+            if sim_res["json"]:
+                (try_dir / "sim_result.json").write_text(json.dumps(sim_res["json"]), encoding="utf-8")
+            info["sim"] = "PASS" if sim_res["pass"] else "FAIL"
+            info["sim_reason"] = sim_res["reason"]
+            info["scenarios"] = [{k: s[k] for k in ("name", "ok", "reason", "seconds")}
+                                 for s in (sim_res["json"] or {}).get("scenarios", [])]
+            say(f"  Simulation {info['sim']}: {info['sim_reason']}\n{sim_res['report']}")
+            if not sim_res["pass"]:
+                feedback = (f"The program compiled, but the simulation tests FAILED.\n"
+                            f"Expected state path for one workpiece: {', '.join(map(str, path))} (never 900).\n"
+                            f"Safety rules checked on every scan: a slider never forward and backward together, "
+                            f"never driven into a pressed end button, all outputs off in state 900.\n"
+                            f"Results per scenario (state: entered at, lasted):\n{sim_res['report']}")
                 info["stage_failed"] = "simulate"
                 continue
 

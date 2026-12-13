@@ -43,3 +43,17 @@ Short log per phase. Details: `docs/agent_progress.md` (how to run, test results
 - Default Gemini model is rerouted/overloaded (consider `gemini-3.8-flash`).
 
 **Next:** Phase 3 – per-scan trace in SIM_MACHINE (R9), expected-path editor/proposal, fault scenarios + safety-violation report (R10), timing chart. Needs a change to `SIM_MACHINE` in the SIM project (never the Pi project).
+
+## Phase 3 – Simulation scenarios, per-scan trace, safety watch, timing chart (2026-12-13) ✅
+
+**Done**
+- `SIM_MACHINE` (SIM project only): per-scan trace of iState + outputs, safety-violation counters (both directions, into end button, outputs in 900), reset and stuck-input fault injection. Loaded with `codesys_update_sim.py` (saves only with 0 build errors; backup first).
+- `codesys_simulate.py`: runs all enabled scenarios in one session (cycle / stop / fault), judges them from the trace, writes `sim_result.json`.
+- Settings: expected path + scenarios (validated). New page **Simulation & tests** (edit path and scenarios, run tests on the current or last generated program without the AI). Generate page: expected path per run, timing chart.
+- `charts.py` (Altair Gantt: states + outputs), `sim_view.py` (result table, safety column, chart).
+
+**Tests**: smoke test all passed; 3 default scenarios PASS on known-good code; two_pieces PASS; a removed interlock is caught as a safety violation (1 scan); full orchestrator run PASS.
+
+**Open**: violation message names the state after the bad scan; expected path for sequence-changing requests is manual. Timing chart not yet looked at in a browser by a person.
+
+**Next:** Phase 4 – Generate-page upgrade: request templates, follow-up chat on a result, approve/reject with code-hash gate (R11), optional reviewer model.

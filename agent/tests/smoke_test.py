@@ -188,7 +188,34 @@ check("new compiler warning detected, known one ignored",
 # ---------------------------------------------------------------- GUI pages render
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-for page in ("app.py", "views/generate.py", "views/ai_settings.py", "views/engineering.py"):
+# ---------------------------------------------------------------- phase 3: scenarios, path, charts
+import charts  # noqa: E402
+
+for bad, why in ((dict(name="s", expect="stop"), "stop without stop_at_state"),
+                 (dict(name="s", expect="fault", stuck_input=8), "fault without fault_state"),
+                 (dict(name="bad name!"), "name with spaces")):
+    try:
+        config.Scenario(**bad)
+        check(f"scenario rejected: {why}", False)
+    except ValidationError:
+        check(f"scenario rejected: {why}", True)
+for bad_path, why in (([20, 30, 900, 20], "900 in path"), ([30, 40, 20], "path not starting with 20")):
+    try:
+        config.SimulationSettings(expected_path=bad_path)
+        check(f"path rejected: {why}", False)
+    except ValidationError:
+        check(f"path rejected: {why}", True)
+check("default scenarios valid and named uniquely", len({s.name for s in config.SimulationSettings().scenarios}) == 4)
+trace = [[20, 0.0, 0], [30, 0.7, 0x0100], [35, 2.7, 0x0100], [40, 3.7, 0x0201], [40, 4.0, 0x0200], [900, 5.0, 0]]
+segs = charts.state_segments(trace)
+check("chart: state segments merge repeated states",
+      [s["state"] for s in segs] == [20, 30, 35, 40, 900] and segs[3]["seconds"] == 1.3, str(segs))
+outs = {(o["output"], o["start"], o["end"]) for o in charts.output_segments(trace)}
+check("chart: output on-intervals", outs == {("Q5 feed belt", 0.7, 3.7), ("Q1 slider 1 fwd", 3.7, 4.0),
+                                             ("Q6 milling belt", 3.7, 5.0)}, str(outs))
+check("chart: builds", charts.timing_chart(trace) is not None and charts.timing_chart([]) is None)
+
+for page in ("app.py", "views/generate.py", "views/simulation.py", "views/ai_settings.py", "views/engineering.py"):
     at = AppTest.from_file(str(AGENT / page), default_timeout=30).run()
     check(f"{page} renders without exceptions", not at.exception, str(at.exception))
 

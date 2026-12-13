@@ -72,10 +72,10 @@ except ValidationError as e:
 
 c1, c2 = st.columns(2)
 if c1.button("💾 Save engineering settings", type="primary", disabled=not valid):
-    save_settings(Settings(ai=settings.ai, engineering=new_eng))
+    save_settings(settings.model_copy(update={"engineering": new_eng}))
     st.success("Saved to agent/config.json.")
 if c2.button("Reset engineering settings to defaults"):
-    save_settings(Settings(ai=settings.ai))
+    save_settings(settings.model_copy(update={"engineering": EngineeringSettings()}))
     st.rerun()
 
 with st.expander("Safety rules that no setting can change"):
