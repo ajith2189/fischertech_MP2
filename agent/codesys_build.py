@@ -19,9 +19,17 @@ from __future__ import print_function
 import re
 import io
 
+import json
+import os
+
+WORK = r"C:\Users\ajith\UNI\Project_automation\agent\work"
 PROJECT = r"C:\Users\ajith\UNI\Project_automation\source_code\Fischertechnik_SIM.project"
-CODE_FILE = r"C:\Users\ajith\UNI\Project_automation\agent\work\PLC_PRG.st"
-RESULT_FILE = r"C:\Users\ajith\UNI\Project_automation\agent\work\build_result.txt"
+CODE_FILE = os.path.join(WORK, "PLC_PRG.st")
+RESULT_FILE = os.path.join(WORK, "build_result.txt")
+# the orchestrator writes work\job.json with the SIM project from Engineering settings
+if os.path.exists(os.path.join(WORK, "job.json")):
+    with io.open(os.path.join(WORK, "job.json"), "r", encoding="utf-8") as jf:
+        PROJECT = json.load(jf).get("sim_project", PROJECT)
 
 lines = []
 compile_errors = -1          # -1 = unknown (script failed before the build finished)
@@ -50,6 +58,9 @@ try:
     log("Read %s: %d declaration lines, %d code lines"
         % (CODE_FILE, declaration.count("\n"), implementation.count("\n")))
 
+    if "pi_test" in os.path.basename(PROJECT).lower():
+        raise ValueError("refusing to touch the real Pi project: " + PROJECT)
+    log("Project: " + PROJECT)
     proj = projects.open(PROJECT)
     found = proj.find("PLC_PRG", True)
     if not found:

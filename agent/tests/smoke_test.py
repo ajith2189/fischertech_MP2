@@ -148,10 +148,47 @@ check("build errors parsed", build_errors("ERRORS=1\nMSG: ------ Build started\n
                                           "MSG: Compile complete -- 1 errors")[0] == 1)
 check("request is fenced in the prompt", "<<<REQUEST\nhi\nREQUEST>>>" in build_prompt("m", "c", "hi", None, None))
 
+# ---------------------------------------------------------------- phase 2: checks, risk, engineering
+import checks  # noqa: E402
+
+def rules(code):
+    return {x.rule for x in checks.errors(checks.run_checks(good, code))}
+
+cases = {
+    "gvl_write": good.replace("    0:  // IDLE", "    0:  // IDLE\n        GVL_IO.byBK_In.4 := TRUE;"),
+    "input_write": good.replace("    0:  // IDLE", "    0:  // IDLE\n        bLB_Load := TRUE;"),
+    "banned": good.replace("    0:  // IDLE", "    0:  // IDLE\n        x := ADR(iState);"),
+    "fault_latch": good.replace("    900: // FAULT - everything off, set bStop to acknowledge\n        ;",
+                                "    900: // FAULT\n        iState := 0;"),
+    "state_exit": good.replace("IF bS1Rear AND bS2Rear THEN iState := 20; END_IF", ""),
+    "stop_clears_auto": good.replace("    bStop := FALSE;\n    bAuto := FALSE;", "    bStop := FALSE;"),
+    "boot_delay": good.replace("(bAuto AND tBoot.Q)", "bAuto"),
+}
+for rule, code in cases.items():
+    check(f"check '{rule}' catches its violation", code != good and rule in rules(code), str(rules(code)))
+check("known-good code has no check errors", rules(good) == set(), str(rules(good)))
+check("risk: constant change = constants",
+      checks.risk_level(good, good.replace("T#3S;   // drilling", "T#5S;   // drilling"))[0] == "constants")
+check("risk: new state = structure",
+      checks.risk_level(good, good.replace("    900: // FAULT", "    120: iState := 20;\n    900: // FAULT"))[0]
+      == "structure")
+check("risk: changed transition = logic",
+      checks.risk_level(good, good.replace("IF tDrill.Q THEN iState := 95", "IF tDrill.Q AND bRun THEN iState := 95"))[0]
+      == "logic")
+try:
+    config.EngineeringSettings(sim_project=config.EngineeringSettings().pi_project)
+    check("SIM project = Pi project rejected", False)
+except ValidationError:
+    check("SIM project = Pi project rejected", True)
+build_out = ("ERRORS=0\nMSG: ------ Build started\nMSG: The code 'GVL_IO.byBK_Out;\n' has no effect. Is this the intent?\n"
+             "MSG: C0371: Variable 'x' is never used\nMSG: Compile complete -- 0 errors, 2 warnings")
+check("new compiler warning detected, known one ignored",
+      build_errors(build_out, config.DEFAULT_KNOWN_WARNINGS) == (0, "C0371: Variable 'x' is never used"))
+
 # ---------------------------------------------------------------- GUI pages render
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
-for page in ("app.py", "views/generate.py", "views/ai_settings.py"):
+for page in ("app.py", "views/generate.py", "views/ai_settings.py", "views/engineering.py"):
     at = AppTest.from_file(str(AGENT / page), default_timeout=30).run()
     check(f"{page} renders without exceptions", not at.exception, str(at.exception))
 

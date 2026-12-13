@@ -14,5 +14,6 @@ st.set_page_config(page_title="AIDA PLC agent", page_icon="🏭", layout="wide")
 pages = [
     st.Page("views/generate.py", title="Generate", icon="🛠", default=True),
     st.Page("views/ai_settings.py", title="AI settings", icon="🤖"),
+    st.Page("views/engineering.py", title="Engineering settings", icon="⚙"),
 ]
 st.navigation(pages).run()

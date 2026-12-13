@@ -143,7 +143,7 @@ except ValidationError as e:
 
 c1, c2, c3, c4 = st.columns(4)
 if c1.button("💾 Save settings", type="primary", disabled=not valid):
-    save_settings(Settings(ai=new_ai))
+    save_settings(Settings(ai=new_ai, engineering=settings.engineering))
     st.success("Saved to agent/config.json. New runs use these settings.")
 if c2.button("Test main model", disabled=not valid):
     with st.spinner(f"Asking {provider}/{model} …"):
@@ -159,8 +159,8 @@ if c3.button("Test fallback", disabled=not (valid and fb_enabled)):
             st.success(f"✅ {r.provider}/{r.model} answered in {r.seconds:.1f} s: {r.text.strip()[:80]!r}")
         except LLMError as e:
             st.error(f"❌ {e.kind}: {e.message[:300]}  \n{e.hint}")
-if c4.button("Reset to defaults"):
-    save_settings(Settings())
+if c4.button("Reset AI settings to defaults"):
+    save_settings(Settings(engineering=settings.engineering))
     st.rerun()
 
 with st.expander("Providers overview"):

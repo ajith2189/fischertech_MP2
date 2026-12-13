@@ -23,3 +23,22 @@ Short log per phase. Details: `docs/agent_progress.md` (how to run, test results
 - `gemini-3.5-flash` is retired/rerouted and often 503 → consider changing the default model in AI settings (e.g. `gemini-3.8-flash` or `gemini-4-hydrogen`).
 
 **Next:** Phase 2 – engineering settings page + stricter static checks (R8) + risk level.
+
+## Phase 2 – Engineering settings + stricter checks + risk level (2026-12-13) ✅
+
+**Done**
+- `agent/checks.py`: findings with severity. Core (always on): locked sections 1/3/5/6, start/END_PROGRAM, **GVL_IO written only in section 6**, **inputs written only in section 1**, banned constructs (POINTER/REFERENCE/ADR/__NEW/Sys* libraries/VAR_GLOBAL/VAR_INPUT/OUTPUT/WHILE/REPEAT/JMP), unique states, **state 900 latches**, watchdog present, bStop/bManual clear bAuto, boot delay kept. Optional: every state has an exit; unreachable-state warning.
+- **Risk level** per version: constants / logic / structure (+ reasons) and a code hash (for the later deploy gate R11).
+- Build: exact **known-warnings list**; any other message after a 0-error build = NEW warning (optionally fails the try).
+- `config.EngineeringSettings` (validated; **SIM project can never be the Pi project**); page `views/engineering.py` (CODESYS path/profile/timeout, projects with found/not-found, check toggles, known warnings, safety rules shown).
+- CODESYS scripts read the SIM project from `work/job.json` and **refuse a project named *Pi_Test***.
+- Generate page shows risk, check warnings, new compiler warnings.
+
+**Tests**
+- Smoke test: all passed (+ one broken program per new rule, risk levels, path guard, new-warning detection, engineering page renders).
+- CODESYS integration (known-good code, no AI): checks passed (warning: state 80 unreachable – known), build 0 errors, **no new warnings** on the real output, simulation PASS 21.2 s.
+
+**Open**
+- Same as phase 1 (packages `anthropic`/`openai` waiting for OK; default Gemini model is rerouted/overloaded).
+
+**Next:** Phase 3 – per-scan trace in SIM_MACHINE (R9), expected-path editor/proposal, fault scenarios + safety-violation report (R10), timing chart. Needs a change to `SIM_MACHINE` in the SIM project (never the Pi project).

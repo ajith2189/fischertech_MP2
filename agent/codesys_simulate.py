@@ -22,9 +22,19 @@ import io
 import re
 import time
 
+import json
+import os
+
+WORK = r"C:\Users\ajith\UNI\Project_automation\agent\work"
 PROJECT = r"C:\Users\ajith\UNI\Project_automation\source_code\Fischertechnik_SIM.project"
-CODE_FILE = r"C:\Users\ajith\UNI\Project_automation\agent\work\PLC_PRG.st"
-RESULT_FILE = r"C:\Users\ajith\UNI\Project_automation\agent\work\sim_result.txt"
+CODE_FILE = os.path.join(WORK, "PLC_PRG.st")
+RESULT_FILE = os.path.join(WORK, "sim_result.txt")
+# the orchestrator writes work\job.json with the SIM project from Engineering settings
+JOB = {}
+if os.path.exists(os.path.join(WORK, "job.json")):
+    with io.open(os.path.join(WORK, "job.json"), "r", encoding="utf-8") as jf:
+        JOB = json.load(jf)
+PROJECT = JOB.get("sim_project", PROJECT)
 
 # expected states for one piece, starting when the piece is placed (machine waits in 20)
 EXPECTED = [20, 30, 35, 40, 50, 60, 65, 70, 90, 95, 96, 97, 100, 110, 20]
@@ -104,6 +114,9 @@ try:
     f.close()
     log("Read %s" % CODE_FILE)
 
+    if "pi_test" in os.path.basename(PROJECT).lower():
+        raise RuntimeError("refusing to simulate in the real Pi project: " + PROJECT)
+    log("Project: " + PROJECT)
     proj = projects.open(PROJECT)
     found = proj.find("PLC_PRG", True)
     if not found:

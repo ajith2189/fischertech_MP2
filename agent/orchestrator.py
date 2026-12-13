@@ -21,6 +21,7 @@ Usage (inside the venv, in the agent folder):
 """
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -29,9 +30,10 @@ import sys
 import time
 from pathlib import Path
 
+import checks
 import llm
-from config import AISettings, load_settings
-from generate import MACHINE_FILE, PLC_FILE, RUNS_DIR, SYSTEM_RULES, clean_code, section
+from config import DEFAULT_KNOWN_WARNINGS, AISettings, EngineeringSettings, load_settings
+from generate import MACHINE_FILE, PLC_FILE, RUNS_DIR, SYSTEM_RULES, clean_code
 from providers import LLMError
 
 AGENT_DIR = Path(__file__).resolve().parent
@@ -42,19 +44,12 @@ BUILD_RESULT = WORK_DIR / "build_result.txt"
 SIM_SCRIPT = AGENT_DIR / "codesys_simulate.py"
 SIM_RESULT = WORK_DIR / "sim_result.txt"
 
-CODESYS_EXE = r"C:\Program Files\CODESYS 3.5.22.40\CODESYS\Common\CODESYS.exe"
-CODESYS_PROFILE = "CODESYS V3.5 SP22 Patch 4"
-CODESYS_TIMEOUT_S = 180     # kill CODESYS if one script takes longer (hidden dialog)
+JOB_FILE = WORK_DIR / "job.json"   # tells the CODESYS scripts which SIM project to use
 
-
-# build messages that are always there and are not caused by the generated code
+# build output lines that are progress/info, not compiler messages
 BUILD_NOISE = (
     "Could not open library",
     "No Offline Help installed",
-    "attribute symbol is unknown",
-    "has no effect",
-    "The code 'GVL_IO.",        # first line of the known C139 warning (message spans two lines)
-    "Is this the intent?",
     "Typify code",
     "Build started",
 )
@@ -104,34 +99,13 @@ def build_prompt(machine: str, current: str, request: str, previous: str | None,
 
 # ---------------------------------------------------------------- 2. text checks
 
-def implementation(code: str) -> str:
-    """Code part after the last END_VAR."""
-    matches = list(re.finditer(r"^\s*END_VAR\s*$", code, re.M))
-    return code[matches[-1].end():] if matches else code
+def check_options(eng: EngineeringSettings) -> dict:
+    return {"state_exits": eng.check_state_exits, "unreachable": eng.warn_unreachable}
 
 
-def text_checks(current: str, code: str) -> list[str]:
-    problems = []
-    if not code.lstrip().upper().startswith("PROGRAM PLC_PRG"):
-        problems.append("The code does not start with 'PROGRAM PLC_PRG'.")
-    if re.search(r"^\s*END_PROGRAM", code, re.M | re.I):
-        problems.append("The code contains END_PROGRAM. CODESYS does not use it.")
-    for n in (1, 3, 5, 6):
-        if section(current, n) and section(code, n) != section(current, n):
-            problems.append(f"Section {n} was changed or its '// ---------- {n}.' comment line is missing. "
-                            f"Sections 1, 3, 5 and 6 must stay exactly as in the current PLC_PRG.")
-    body = implementation(code)
-    case = re.search(r"CASE\s+iState\s+OF(.*)END_CASE", body, re.S | re.I)
-    if not case:
-        problems.append("No 'CASE iState OF ... END_CASE' found.")
-    else:
-        labels = re.findall(r"^\s*(\d+)\s*:(?!=)", case.group(1), re.M)
-        doubles = sorted({l for l in labels if labels.count(l) > 1}, key=int)
-        if doubles:
-            problems.append(f"State numbers used more than once: {', '.join(doubles)}.")
-    if re.search(r"\b(WHILE|REPEAT)\b", body):
-        problems.append("The code uses WHILE or REPEAT. Do not wait in loops; wait by staying in a state.")
-    return problems
+def text_checks(current: str, code: str, optional: dict | None = None) -> list[str]:
+    """Error messages only (for the AI feedback). Full findings: checks.run_checks."""
+    return [x.message for x in checks.errors(checks.run_checks(current, code, optional))]
 
 
 # ---------------------------------------------------------------- 3./4. CODESYS
@@ -142,27 +116,35 @@ def codesys_running() -> bool:
     return "CODESYS.exe" in out
 
 
-def run_codesys(script: Path, result_file: Path, log) -> str:
+def run_codesys(script: Path, result_file: Path, log, eng: EngineeringSettings | None = None) -> str:
     """Run one CODESYS script (no UI) and return its result file's text."""
+    eng = eng or EngineeringSettings()
     if codesys_running():
         raise StopRun("CODESYS is open. Close it (the project would be locked) and run again.")
+    if not Path(eng.codesys_exe).exists():
+        raise StopRun(f"CODESYS not found at {eng.codesys_exe} (Engineering settings).")
+    if not Path(eng.sim_project).exists():
+        raise StopRun(f"SIM project not found: {eng.sim_project} (Engineering settings).")
+    JOB_FILE.write_text(json.dumps({"sim_project": eng.sim_project}), encoding="utf-8")
     if result_file.exists():
         result_file.unlink()            # never read an old result by mistake
     # one string, exactly like the PowerShell command in CLAUDE.md
-    cmd = f'"{CODESYS_EXE}" --profile="{CODESYS_PROFILE}" --noUI --runscript="{script}"'
+    cmd = f'"{eng.codesys_exe}" --profile="{eng.codesys_profile}" --noUI --runscript="{script}"'
     started = time.time()
     try:
-        subprocess.run(cmd, timeout=CODESYS_TIMEOUT_S)
+        subprocess.run(cmd, timeout=eng.codesys_timeout_s)
     except subprocess.TimeoutExpired:
-        raise StopRun(f"CODESYS did not finish {script.name} within {CODESYS_TIMEOUT_S} s and was stopped.")
+        raise StopRun(f"CODESYS did not finish {script.name} within {eng.codesys_timeout_s} s and was stopped.")
     log(f"  {script.name} finished in {time.time() - started:.0f} s")
     if not result_file.exists():
         raise StopRun(f"{script.name} wrote no result file ({result_file}).")
     return result_file.read_text(encoding="utf-8")
 
 
-def build_errors(result: str) -> tuple[int, str]:
-    """Return (number of errors, compiler messages for Gemini)."""
+def build_errors(result: str, known: list[str] | None = None) -> tuple[int, str]:
+    """Return (number of errors, compiler messages that are NOT on the known-warnings list).
+    With 0 errors, any remaining message is a NEW warning caused by the generated code."""
+    known = DEFAULT_KNOWN_WARNINGS if known is None else known
     m = re.match(r"ERRORS=(-?\d+)", result)
     errors_n = int(m.group(1)) if m else -1
     msgs = []
@@ -172,7 +154,7 @@ def build_errors(result: str) -> tuple[int, str]:
             inside = True
         elif "Compile complete" in line:
             inside = False
-        elif inside and line.strip() and not any(n in line for n in BUILD_NOISE):
+        elif inside and line.strip() and not any(n in line for n in BUILD_NOISE + tuple(known)):
             msgs.append(line.removeprefix("MSG: ").strip())
     return errors_n, "\n".join(msgs)
 
@@ -180,16 +162,17 @@ def build_errors(result: str) -> tuple[int, str]:
 # ---------------------------------------------------------------- the loop
 
 def run(request: str, max_tries: int | None = None, log=print, first_code: str | None = None,
-        ai: AISettings | None = None) -> dict:
+        ai: AISettings | None = None, eng: EngineeringSettings | None = None) -> dict:
     """Run stages 1-4 for one request. Returns a result dict (also saved as result.json).
-    ai: AI settings (default: agent/config.json). max_tries: default from the settings.
+    ai / eng: settings (default: agent/config.json). max_tries: default from the AI settings.
     first_code (TEST ONLY): use this code in try 1 instead of asking the AI,
     to check that the retry loop sends a failure back to the AI."""
-    if ai is None:
+    if ai is None or eng is None:
         settings, error = load_settings()
         if error:
             log(f"WARNING: {error}")
-        ai = settings.ai
+        ai = ai or settings.ai
+        eng = eng or settings.engineering
     max_tries = max_tries or ai.max_tries
     started = datetime.datetime.now()
     run_dir = RUNS_DIR / (started.strftime("%Y%m%d-%H%M%S") + "-orch")
@@ -239,22 +222,28 @@ def run(request: str, max_tries: int | None = None, log=print, first_code: str |
                 f"AI says: {explanation or '(no explanation)'}")
             previous = code
 
-            # 2. text checks
-            problems = text_checks(current, code)
+            # 2. text checks + risk level
+            findings = checks.run_checks(current, code, check_options(eng))
+            problems = [x.message for x in checks.errors(findings)]
             info["text_checks"] = problems
+            info["warnings"] = [x.message for x in findings if x.severity == checks.WARNING]
+            info["risk"], info["risk_reasons"] = checks.risk_level(current, code)
+            info["code_hash"] = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
+            for w in info["warnings"]:
+                say(f"  warning: {w}")
             if problems:
-                say("2. Text checks FAILED:\n  - " + "\n  - ".join(problems))
-                feedback = "The text checks failed:\n- " + "\n- ".join(problems)
+                say("2. Checks FAILED:\n  - " + "\n  - ".join(problems))
+                feedback = "The automatic checks failed:\n- " + "\n- ".join(problems)
                 info["stage_failed"] = "check"
                 continue
-            say("2. Text checks passed.")
+            say(f"2. Checks passed. Risk: {info['risk']} ({'; '.join(info['risk_reasons'])})")
 
             # 3. build
             say("3. Build (CODESYS, SIM project) ...")
             WORK_CODE.write_text(code, encoding="utf-8")
-            build = run_codesys(BUILD_SCRIPT, BUILD_RESULT, say)
+            build = run_codesys(BUILD_SCRIPT, BUILD_RESULT, say, eng)
             (try_dir / "build_result.txt").write_text(build, encoding="utf-8")
-            n_err, msgs = build_errors(build)
+            n_err, msgs = build_errors(build, eng.known_warnings)
             info["build_errors"] = n_err
             if n_err < 0:
                 raise StopRun("The build script failed before the build finished. See build_result.txt.")
@@ -263,11 +252,18 @@ def run(request: str, max_tries: int | None = None, log=print, first_code: str |
                 feedback = f"The CODESYS compiler found {n_err} errors:\n{msgs}"
                 info["stage_failed"] = "build"
                 continue
+            info["new_warnings"] = msgs.splitlines() if msgs else []
+            if msgs:
+                say(f"  NEW compiler warnings (not on the known list):\n{msgs}")
+                if eng.new_warnings_fail:
+                    feedback = f"The program compiled, but with new compiler warnings:\n{msgs}\nRemove their cause."
+                    info["stage_failed"] = "build-warnings"
+                    continue
             say("  Build: 0 errors.")
 
             # 4. simulate
             say("4. Simulate (CODESYS simulation, one fake piece) ...")
-            sim = run_codesys(SIM_SCRIPT, SIM_RESULT, say)
+            sim = run_codesys(SIM_SCRIPT, SIM_RESULT, say, eng)
             (try_dir / "sim_result.txt").write_text(sim, encoding="utf-8")
             sim_pass = sim.startswith("SIM=PASS")
             reason = re.search(r"^REASON=(.*)$", sim, re.M)
@@ -286,6 +282,7 @@ def run(request: str, max_tries: int | None = None, log=print, first_code: str |
             # all passed
             (run_dir / "PLC_PRG_final.st").write_text(code, encoding="utf-8")
             result.update(status="PASS", final_code=str(run_dir / "PLC_PRG_final.st"),
+                          code_hash=info["code_hash"], risk=info["risk"],
                           reason=f"passed in try {n}")
             say(f"PASS in try {n}. Code: {run_dir / 'PLC_PRG_final.st'}")
             break
